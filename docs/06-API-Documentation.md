@@ -1,8 +1,8 @@
-# API reference
+# API Reference
 
-Base URL: `http://localhost:3000/api/v1`. All client traffic goes through the API gateway. JSON request bodies are limited to 16 KiB.
+Base URL: `http://localhost:3000/api/v1` (via Nginx load balancer fronting 6× `api-gateway` replicas). JSON request bodies are capped at 16 KiB.
 
-Responses use:
+Standard response envelope:
 
 ```json
 { "statusCode": 200, "data": {}, "message": "...", "success": true }
@@ -11,85 +11,89 @@ Responses use:
 ## Authentication
 
 ### `POST /auth/register`
-
-Body: `email`, `username`, and a password of at least 10 characters. The server always assigns role `user`; a caller cannot self-assign administrator privileges.
+Body: `email`, `username`, `password` (min 10 chars, max 72 bytes). Always assigns role `user`.
 
 ### `POST /auth/login`
+Body: `email`, `password`. Returns HS256 JWT in `data.accessToken` and HTTP-only cookie. Pass `Authorization: Bearer <token>`.
 
-Body: `email`, `password`. Returns a JWT in `data.accessToken` and an HTTP-only cookie. Bearer tokens use `Authorization: Bearer <token>`.
+## System & Engine Control
 
-## Inventory
+### `GET /system/health` — public
+Returns gateway + downstream service readiness latency, **3-state circuit breaker snapshots** (`closed` / `half_open` / `open`), and active `engineMode` (`sync` | `fast`).
 
-### `PUT /stock/products/:productId` — administrator
+### `GET /system/admin-check` — admin
+Zero-DB stateless JWT + `role === "admin"` check used by the Control Plane Dashboard.
 
-Creates or changes total product inventory.
+### `GET /system/engine-mode` · `PUT /system/engine-mode` — admin
+Reads or toggles cluster-wide default execution engine (`{ "mode": "fast" }` or `{ "mode": "sync" }`).
 
-```json
-{ "quantity": 100 }
-```
+## Inventory & Flash Sale Scheduler
 
-The quantity may be zero but cannot be below already reserved plus sold units. This endpoint cannot erase allocations.
+### `PUT /stock/products/:productId` — admin
+Creates/updates total inventory (`{ "quantity": 100 }`). Cannot drop below `reserved + sold`.
 
 ### `GET /stock/products/:productId` — authenticated
-
 Returns `initial`, `available`, `reserved`, and `sold` counters.
 
-### `POST /stock/products/:productId/reconcile` — administrator
+### `POST /stock/products/:productId/reconcile` — admin
+Rebuilds a *missing* Redis inventory key after data loss (`{ "totalQuantity": 100 }`). Gateway pulls authoritative sold count from MongoDB. Returns `409 INVENTORY_EXISTS` if the key already exists.
 
-Rebuilds a missing Redis inventory key after data loss.
+### `PUT /stock/products/:productId/sale` (admin) · `GET /stock/products/:productId/sale` (authenticated)
+Configures or inspects Flash Sale rules enforced atomically across both Sync and Fast paths:
 
 ```json
-{ "totalQuantity": 100 }
+{ "startsAt": 0, "endsAt": 0, "maxPerUser": 2, "queueRequired": false }
 ```
 
-The gateway obtains confirmed sold quantity from MongoDB; the client cannot override it. Reconciliation is rejected when the inventory key already exists.
+## Virtual Waiting Room (FIFO Queue)
 
-## Orders
+### `POST /queue/:productId/join` — authenticated
+Enqueues the buyer in strict FIFO order (`ZADD NX`) or returns existing `admitted` pass status.
+
+### `GET /queue/:productId/status` — authenticated
+Returns `status` (`not_joined` | `waiting` | `admitted`), FIFO `position`, `queueSize`, `ttlMs`, and `estimatedWaitSec`.
+
+### `POST /queue/:productId/admit` — admin
+Admits the next N waiting buyers with temporary checkout passes:
+
+```json
+{ "count": 50, "passTtlSeconds": 120 }
+```
+
+## Orders (Dual-Mode: Sync Saga & Async Fast-Path)
 
 ### `POST /orders` — authenticated
+Required header: `Idempotency-Key` (8–128 safe characters). Optional header: `X-Engine-Mode: fast|sync` (overrides cluster default).
 
-Required header: `Idempotency-Key` (8–128 safe characters). Body:
+Body:
 
 ```json
 { "productId": "phone-1", "quantity": 1 }
 ```
 
-The key is scoped to the authenticated user. Reusing it with the same payload returns the same logical order. Reusing it with a different product or quantity returns `409`.
+Responses:
+- `200`: idempotent duplicate retry returning the existing order.
+- `201`: Sync Saga order reached `confirmed` durably in MongoDB.
+- `202`: Async Fast-Path atomic Redis commit (`mode: "fast"`, persisted via `Order.bulkWrite`) or recoverable Sync Saga state.
+- `409`: terminal rejection (`OUT_OF_STOCK`, `PRODUCT_NOT_FOUND`, `SALE_NOT_STARTED`, `SALE_ENDED`, `USER_LIMIT_EXCEEDED`, `IDEMPOTENCY_CONFLICT`).
+- `429`: `QUEUE_REQUIRED` (missing waiting-room pass) or admission limit reached (honor `Retry-After`).
+- `503`: dependency unavailable or circuit breaker open.
 
-Status meanings:
+Aliases: `POST /orders/create` (compatibility), `POST /orders/fast` (forces Fast-Path).
 
-- `200`: duplicate request returned an existing `confirmed` order.
-- `201`: order reached `confirmed` during this request.
-- `202`: durable order is `pending`, `reserved`, or `cancel_pending`; poll its status.
-- `409`: terminal `rejected`/sold-out result.
-- `429`: admission limit reached; honor `Retry-After`.
-- `503`: a required service is unavailable before a durable response can be provided.
-
-`POST /orders/create` remains as a compatibility alias.
-
-### `GET /orders/:orderId` — authenticated owner
-
-Returns the authoritative state. Cross-user access returns `404`.
-
-### `GET /orders` — authenticated
-
-Returns up to the 100 most recent orders for the authenticated user.
+### `GET /orders/:orderId` · `GET /orders` — authenticated owner
+Fetch authoritative order state (cross-user returns `404`) or up to 100 recent orders.
 
 ### `POST /orders/:orderId/cancel` — authenticated owner
+Cancels pre-commit Sync Saga holds (`200`/`202`). Returns `409` if commit already won.
 
-Cancellation is valid only before commit. Returns `200` when cancelled and `202` while cancellation is recoverable. If commit won the race, the order is confirmed and cancellation returns `409`.
+## Admin Streams & Demo Reset
 
-## Internal endpoints
+### `GET /orders/events/stream` — admin
+Returns MongoDB durable counts, Redis Stream lengths (`ff:events:orders`, `ff:events:payments`, `ff:events:fast-orders`), outbox state, and recent events.
 
-The stock reservation, confirmation, release, admission, and durable reconciliation-summary endpoints are not public API. They require the correct named service credential and are network-restricted in Kubernetes. Direct user identity headers are not accepted as authentication.
+### `GET /orders/reconciliation/:productId` — admin
+Returns durable MongoDB confirmed quantity grouped by status.
 
-## Order states
-
-| State | Meaning |
-|---|---|
-| `pending` | Durable intent exists; work will be retried |
-| `reserved` | Inventory hold was observed; confirmation is recoverable |
-| `cancel_pending` | Cancellation requested; transition is recoverable |
-| `confirmed` | Terminal; inventory is committed/sold |
-| `rejected` | Terminal; no inventory allocated |
-| `cancelled` | Terminal; reservation released or never created |
+### `POST /orders/admin/reset` — admin (`ENABLE_DEMO_RESET=true` only)
+Drops orders/outbox collections, recreates unique indexes, and flushes Redis (`FLUSHDB ASYNC`). Returns `403` whenever `ENABLE_DEMO_RESET !== "true"`.

@@ -110,7 +110,11 @@ assert.ok(init.headers.get("x-trace-id"), "X-Trace-Id header must be returned");
 const order1 = await api("/orders", {
   method: "POST",
   token: buyerToken,
-  headers: { "Idempotency-Key": `chaos-ord1-${runId}`, "X-Request-Id": `chaos-ord1-req-${runId}` },
+  headers: {
+    "Idempotency-Key": `chaos-ord1-${runId}`,
+    "X-Request-Id": `chaos-ord1-req-${runId}`,
+    "X-Engine-Mode": "sync",
+  },
   body: { productId, quantity: 3 },
 });
 assert.equal(order1.status, 201);
@@ -159,7 +163,7 @@ const orderRecoveryMs = Date.now() - tOrderRestart;
 const order2 = await api("/orders", {
   method: "POST",
   token: buyerToken,
-  headers: { "Idempotency-Key": `chaos-ord2-${runId}` },
+  headers: { "Idempotency-Key": `chaos-ord2-${runId}`, "X-Engine-Mode": "sync" },
   body: { productId, quantity: 2 },
 });
 assert.equal(order2.status, 201);
@@ -178,7 +182,7 @@ assert.equal(missingCheck.status, 404);
 const failClosed = await api("/orders", {
   method: "POST",
   token: buyerToken,
-  headers: { "Idempotency-Key": `chaos-failclosed-${runId}` },
+  headers: { "Idempotency-Key": `chaos-failclosed-${runId}`, "X-Engine-Mode": "sync" },
   body: { productId, quantity: 1 },
 });
 assert.equal(failClosed.status, 409);
@@ -204,7 +208,7 @@ assert.deepEqual(
 const order3 = await api("/orders", {
   method: "POST",
   token: buyerToken,
-  headers: { "Idempotency-Key": `chaos-ord3-${runId}` },
+  headers: { "Idempotency-Key": `chaos-ord3-${runId}`, "X-Engine-Mode": "sync" },
   body: { productId, quantity: 1 },
 });
 assert.equal(order3.status, 201);
@@ -221,14 +225,84 @@ assert.deepEqual(
   { initial: 10, available: 4, reserved: 0, sold: 6 },
 );
 
+// Drill 5: Async Fast-Path + bulkWrite MongoDB persistence + Sale Scheduler + Virtual Waiting Room
+const fastProductId = `chaos-fast-${runId}`;
+const fastInit = await api(`/stock/products/${fastProductId}`, {
+  method: "PUT",
+  token: adminToken,
+  body: { quantity: 5 },
+});
+assert.equal(fastInit.status, 200);
+
+// 5a. Configure sale rules: maxPerUser=2 + Virtual Waiting Room required
+const setRules = await api(`/stock/products/${fastProductId}/sale`, {
+  method: "PUT",
+  token: adminToken,
+  body: { maxPerUser: 2, startsAt: 0, endsAt: 0, queueRequired: true },
+});
+assert.equal(setRules.status, 200);
+
+// 5b. Buying without waiting-room pass must fail with 429 QUEUE_REQUIRED
+const blockedByQueue = await api("/orders", {
+  method: "POST",
+  token: buyerToken,
+  headers: { "Idempotency-Key": `chaos-qblock-${runId}`, "X-Engine-Mode": "fast" },
+  body: { productId: fastProductId, quantity: 1 },
+});
+assert.equal(blockedByQueue.status, 429);
+assert.equal(blockedByQueue.payload.data.terminalReason, "QUEUE_REQUIRED");
+
+// 5c. Join waiting room -> admin admits -> fast order succeeds (202) and persists via bulkWrite into MongoDB
+const joined = await api(`/queue/${fastProductId}/join`, { method: "POST", token: buyerToken });
+assert.equal(joined.status, 200);
+assert.equal(joined.payload.data.status, "waiting");
+
+const admitted = await api(`/queue/${fastProductId}/admit`, {
+  method: "POST",
+  token: adminToken,
+  body: { count: 10, passTtlSeconds: 120 },
+});
+assert.equal(admitted.status, 200);
+assert.equal(admitted.payload.data.admittedCount, 1);
+
+const fastOrder1 = await api("/orders", {
+  method: "POST",
+  token: buyerToken,
+  headers: { "Idempotency-Key": `chaos-fast1-${runId}`, "X-Engine-Mode": "fast" },
+  body: { productId: fastProductId, quantity: 2 },
+});
+assert.equal(fastOrder1.status, 202);
+assert.equal(fastOrder1.payload.data.mode, "fast");
+const persistedFastOrder = await waitForPayment(buyerToken, fastOrder1.payload.data.id, "captured");
+assert.equal(persistedFastOrder.status, "confirmed");
+assert.equal(persistedFastOrder.quantity, 2);
+
+// 5d. Exceeding maxPerUser=2 must be blocked with 409 USER_LIMIT_EXCEEDED
+const overLimit = await api("/orders", {
+  method: "POST",
+  token: buyerToken,
+  headers: { "Idempotency-Key": `chaos-overlimit-${runId}`, "X-Engine-Mode": "fast" },
+  body: { productId: fastProductId, quantity: 1 },
+});
+assert.equal(overLimit.status, 409);
+assert.equal(overLimit.payload.data.terminalReason, "USER_LIMIT_EXCEEDED");
+
+// 5e. Verify circuit breakers & engine mode exposed on /system/health
+const healthCheck = await api("/system/health");
+assert.equal(healthCheck.status, 200);
+const orderBreaker = (healthCheck.payload.data.circuitBreakers || []).find((b) => b.target === "order-service");
+assert.equal(orderBreaker?.state, "closed");
+
 console.log(JSON.stringify({
   result: "ALL_CHAOS_DRILLS_PASSED",
   productId,
+  fastProductId,
   drills: {
     traceAndAsyncPayment: "PASS",
     redisAofRestart: { status: "PASS", recoveryMs: redisRecoveryMs },
     orderServiceRestart: { status: "PASS", recoveryMs: orderRecoveryMs },
     missingKeyReconciliation: "PASS",
+    fastPathBulkWriteAndRulesAndQueue: "PASS",
   },
   finalInventory: finalInv.payload.data,
 }, null, 2));

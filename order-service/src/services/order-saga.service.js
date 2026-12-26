@@ -135,6 +135,10 @@ async function execute(order, trace = {}) {
       "PRODUCT_NOT_FOUND",
       "IDEMPOTENCY_CONFLICT",
       "RESERVATION_ID_CONFLICT",
+      "SALE_NOT_STARTED",
+      "SALE_ENDED",
+      "USER_LIMIT_EXCEEDED",
+      "QUEUE_REQUIRED",
     ].includes(error.code)) {
       return finish(await updateTerminal(order, OrderStatusEnum.REJECTED, {
         terminalReason: error.code,

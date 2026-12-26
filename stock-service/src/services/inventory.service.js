@@ -116,6 +116,34 @@ if redis.call('EXISTS', reservation) == 1 then
   })
 end
 
+-- Optional Flash Sale Scheduler & Rules parity with Fast Path
+local sale = '${KEY_PREFIX}:sale:' .. product_id
+local user_counts = '${KEY_PREFIX}:sale:user:' .. product_id
+local queue_pass = '${KEY_PREFIX}:queue:pass:' .. product_id .. ':' .. user_id
+local track_user_limit = false
+if redis.call('EXISTS', sale) == 1 then
+  local starts_at = tonumber(redis.call('HGET', sale, 'startsAt') or '0')
+  local ends_at = tonumber(redis.call('HGET', sale, 'endsAt') or '0')
+  local max_per_user = tonumber(redis.call('HGET', sale, 'maxPerUser') or '0')
+  local queue_required = redis.call('HGET', sale, 'queueRequired')
+  if starts_at > 0 and now < starts_at then
+    return cjson.encode({code='SALE_NOT_STARTED', startsAt=starts_at, startsInMs=(starts_at - now)})
+  end
+  if ends_at > 0 and now > ends_at then
+    return cjson.encode({code='SALE_ENDED', endsAt=ends_at})
+  end
+  if queue_required == 'true' and redis.call('EXISTS', queue_pass) == 0 then
+    return cjson.encode({code='QUEUE_REQUIRED'})
+  end
+  if max_per_user > 0 then
+    local bought = tonumber(redis.call('HGET', user_counts, user_id) or '0')
+    if (bought + quantity) > max_per_user then
+      return cjson.encode({code='USER_LIMIT_EXCEEDED', maxPerUser=max_per_user, alreadyPurchased=bought})
+    end
+    track_user_limit = true
+  end
+end
+
 local available = tonumber(redis.call('HGET', inventory, 'available') or '0')
 if available < quantity then
   return cjson.encode({code='OUT_OF_STOCK', remainingStock=available})
@@ -124,6 +152,9 @@ end
 local remaining = redis.call('HINCRBY', inventory, 'available', -quantity)
 redis.call('HINCRBY', inventory, 'reserved', quantity)
 redis.call('HSET', inventory, 'updatedAt', tostring(now))
+if track_user_limit then
+  redis.call('HINCRBY', user_counts, user_id, quantity)
+end
 redis.call('HSET', reservation,
   'reservationId', reservation_id,
   'productId', product_id,
@@ -228,6 +259,7 @@ if state == 'COMMITTED' then
 end
 
 local product_id = redis.call('HGET', reservation, 'productId')
+local user_id = redis.call('HGET', reservation, 'userId')
 local quantity = tonumber(redis.call('HGET', reservation, 'quantity'))
 local inventory = '${KEY_PREFIX}:inventory:' .. product_id
 if redis.call('EXISTS', inventory) == 0 then
@@ -236,6 +268,11 @@ end
 redis.call('HINCRBY', inventory, 'reserved', -quantity)
 redis.call('HINCRBY', inventory, 'available', quantity)
 redis.call('HSET', inventory, 'updatedAt', tostring(now))
+local user_counts = '${KEY_PREFIX}:sale:user:' .. product_id
+if user_id and redis.call('HEXISTS', user_counts, user_id) == 1 then
+  local next_count = redis.call('HINCRBY', user_counts, user_id, -quantity)
+  if next_count < 0 then redis.call('HSET', user_counts, user_id, '0') end
+end
 redis.call('HSET', reservation, 'state', requested_state, 'updatedAt', tostring(now),
   'releasedAt', tostring(now))
 redis.call('ZREM', expirations, reservation_id)

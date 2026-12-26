@@ -4,50 +4,50 @@
 
 1. A product reservation succeeds only when `available >= quantity`; failure does not modify counters.
 2. Reservation quantity is a strictly positive safe integer and product/user/reservation identifiers are validated.
-3. `initial = available + reserved + sold` for every product while Redis data is intact.
+3. `initial = available + reserved + sold` for every product while Redis data is intact (holds across both **Sync Saga** and **Async Fast-Path** modes).
 4. A reservation has one terminal outcome. Release/expiry cannot follow commit, and commit cannot follow release/expiry.
-5. Repeating reserve, confirm, or release does not repeat its inventory mutation.
-6. One authenticated user and idempotency key identify one logical order payload.
-7. Stock is never touched before the MongoDB order intent exists.
-8. A confirmed Redis reservation records its durable Mongo order ID.
+5. Repeating reserve, confirm, release, or fast-path purchase with the same `(userId, Idempotency-Key)` does not repeat its inventory mutation.
+6. One authenticated user and idempotency key identify one logical order payload; payload mismatches return `409 IDEMPOTENCY_CONFLICT`.
+7. In Sync Saga mode, stock is never touched before the MongoDB order intent exists.
+8. Flash Sale rules (`startsAt`, `endsAt`, `maxPerUser`, `queueRequired`) are enforced atomically in both Sync Saga and Async Fast-Path Lua scripts.
+9. Cancelled or expired holds restore per-user purchase counts atomically so buyers do not permanently lose quota.
 
 ## Failure windows
 
 | Failure | Resolution |
 |---|---|
-| Mongo intent insert fails | No Redis call occurs. Client receives an error. |
-| Redis unavailable before reservation | Order remains `pending`; bounded-backoff recovery retries. |
-| Reservation succeeds, response is lost | Retry uses the same reservation/key; Redis returns the existing hold. |
-| Process dies after reservation | Lease expires; another worker reclaims the Mongo order and resumes idempotently. |
-| Mongo update to `reserved` fails | Confirmation is not attempted. Recovery observes/recreates the same reservation. |
-| Redis commits, Mongo final update fails | Mongo remains `reserved`; recovery's confirm retry observes `COMMITTED` and persists `confirmed`. |
-| Confirmation races cancellation | Redis serializes both. Commit winner yields `confirmed`; release winner yields `cancelled`. |
-| Confirmation reaches expiry boundary | Lua treats `now >= expiresAt` as expired and restores stock once. |
-| Worker loses lease | Redis rejects transitions with `STALE_LEASE`; Mongo rejects stale-token updates. |
+| Sync: Mongo intent insert fails | No Redis call occurs. Client receives an error. |
+| Sync: Redis unavailable before reservation | Order remains `pending`; bounded-backoff recovery retries. |
+| Sync: Reservation succeeds, response lost | Retry uses the same reservation/key; Redis returns the existing hold. |
+| Sync: Process dies after reservation | Lease expires; another worker reclaims the Mongo order and resumes idempotently. |
+| Sync: Redis commits, Mongo final update fails | Mongo remains `reserved`; recovery's confirm retry observes `COMMITTED` and persists `confirmed`. |
+| Sync: Confirmation races cancellation | Redis serializes both. Commit winner yields `confirmed`; release winner yields `cancelled`. |
+| Sync: Worker loses lease | Redis rejects transitions with `STALE_LEASE`; Mongo rejects stale-token updates. |
+| Fast-Path: `order-service` restarts mid-burst | Unacknowledged entries stay in `ff:events:fast-orders` PEL; `XAUTOCLAIM` reclaims entries idle >30 s and `Order.bulkWrite` upserts with `$setOnInsert` idempotently. |
+| Fast-Path: Stream spike evicts unread payment events | Separated `ff:events:orders` / `ff:events:payments` streams (`MAXLEN 200k`) + `recoverStrandedPendingPayments` MongoDB safety sweep guarantee `paymentsPending -> 0`. |
 
-## Expiration
+## Expiration & durability trade-offs
 
-Reservations have a configurable deadline. A stock-service sweeper atomically expires due holds in batches. Confirmation itself also checks the deadline, so correctness does not depend on sweep timing. Terminal reservation records are retained temporarily for idempotent retry visibility.
+- **Sync Saga** guarantees MongoDB durability *before* returning HTTP `201`.
+- **Async Fast-Path** guarantees atomic Redis AOF commit (`appendfsync everysec`) before returning HTTP `202`, followed by batched MongoDB `bulkWrite` persistence (~100 ms intervals, 500 items/batch). On catastrophic host power loss before fsync, `everysec` AOF can lose up to ~1 second of fast-path acks; deployments requiring zero-loss `202` acks should enable `appendfsync always`, Redis Sentinel/Cluster quorum, or use Sync Saga mode.
+- Reservations have a configurable TTL (`RESERVATION_TTL_MS=120000`). Both the sweeper and `CONFIRM_SCRIPT` enforce the exact expiry deadline (`now >= expiresAt`).
 
 ## Redis restart and data loss
 
-Local Compose and Kubernetes configure Redis AOF with `appendfsync everysec` and persistent storage. This bounds but does not eliminate data-loss risk.
+Local Compose and Kubernetes configure Redis AOF with `appendfsync everysec` and persistent volumes. Verified recovery in `scripts/chaos-test.js`: Redis restart restores exact inventory accounting cleanly.
 
-If an inventory key is missing, reservations fail with `PRODUCT_NOT_FOUND`; the service does not recreate counters implicitly. Recovery is administrator-controlled:
+If an inventory key is missing, reservations fail closed with `404`/`409 PRODUCT_NOT_FOUND`:
 
-1. Stop/limit purchase traffic for the affected product.
-2. Determine the original total inventory from the external catalog/source of truth.
-3. Call `POST /api/v1/stock/products/:productId/reconcile` as an administrator with `totalQuantity`.
-4. The gateway queries MongoDB itself for durable confirmed quantity; clients cannot supply the sold count.
-5. Stock service creates the missing key only, with `available = total - confirmed`, `reserved = 0`, `sold = confirmed`.
-6. Resume order recovery. Mongo `pending`/`reserved` orders re-reserve using deterministic IDs and either confirm or reject.
+1. Pause purchase traffic for the affected product.
+2. Determine the original total inventory from the external catalog.
+3. Call `POST /api/v1/stock/products/:productId/reconcile` as an administrator with `totalQuantity` (or use the **Advanced Admin Tools** drawer in the Control Plane Dashboard `:8080`).
+4. The gateway queries MongoDB itself for durable confirmed quantity; callers cannot spoof the sold count.
+5. Stock service creates the missing key only (`available = total - confirmed`, `reserved = 0`, `sold = confirmed`).
 
-Reconciliation refuses to overwrite an existing inventory key. This prevents the recovery API from becoming a normal stock-reset path.
+Reconciliation refuses to overwrite an existing inventory key (`409 INVENTORY_EXISTS`).
 
-## Limits of the recovery model
+## Demo reset guard & operational tooling
 
-- The original product total is external business data and is not owned durably by this repository. An operator must provide it during full Redis loss.
-- AOF `everysec` can lose roughly the last second on catastrophic host loss. The Mongo `reserved` state is written before Redis commit, allowing those orders to be replayed conservatively.
-- Cross-region clock skew could affect lease/expiry boundary decisions. Deployments must maintain synchronized node clocks.
-- Recoverable orders retry indefinitely while a dependency remains unavailable; they are observable through order status but no operator dashboard is included.
-- The reconciliation endpoint assumes purchase traffic for the affected product is paused while the missing key is rebuilt.
+- An admin-gated Operator Control Plane Dashboard is included (`http://localhost:8080`) for live telemetry, Dual-Mode switching, Sale Rules, Virtual Waiting Room management, Reconciliation, Event Streams, and native `k6` simulations.
+- Destructive reset (`POST /api/v1/orders/admin/reset`, wired to the Dashboard `Reset 0` button) drops orders/outbox, recreates unique indexes, and flushes Redis — **strictly disabled unless `ENABLE_DEMO_RESET=true`** (default `false` in `.env.example` and `docker-compose.yml`).
+- Local `dashboard` mints temporary HS256 buyer JWTs solely for 40k-user load testing; never supply `ACCESS_TOKEN_SECRET` to a UI container in production.

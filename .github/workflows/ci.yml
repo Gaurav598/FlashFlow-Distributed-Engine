@@ -65,9 +65,12 @@ jobs:
           BOOTSTRAP_ADMIN_USERNAME=flashflow-admin
           BOOTSTRAP_ADMIN_PASSWORD=ci-flashflow-admin-pass-2026
           CORS_ORIGIN=http://localhost:3000,http://localhost:8080
+          GATEWAY_REPLICAS=2
+          ORDER_ENGINE_MODE=sync
+          LOG_REQUESTS=error
           EOF
       - name: Build and start core stack
-        run: docker compose up --build -d --wait mongodb redis auth-service stock-service order-service api-gateway dashboard
+        run: docker compose up --build -d --wait mongodb redis jaeger auth-service stock-service order-service api-gateway load-balancer dashboard
       - name: Run E2E tests
         env:
           BASE_URL: http://localhost:3000/api/v1
@@ -81,10 +84,16 @@ jobs:
           ADMIN_PASSWORD: ci-flashflow-admin-pass-2026
           REDIS_PASSWORD: ci_test_redis_password_32_chars_ok
         run: node scripts/chaos-test.js
-      - name: Verify Prometheus /metrics endpoints
+      - name: Verify Prometheus /metrics, Dashboard auth gate, and Jaeger traces
         run: |
           curl -fsS http://localhost:3000/metrics | grep -q "flashflow_http_requests_total"
-          curl -fsS http://localhost:8080/dashboard/telemetry | grep -q "ordersConfirmed"
+          test "$(curl -s -o /dev/null -w '%{http_code}' http://localhost:8080/dashboard/telemetry)" = "401"
+          TOKEN=$(curl -fsS -X POST http://localhost:3000/api/v1/auth/login \
+            -H "Content-Type: application/json" \
+            -d '{"email":"admin@flashflow.local","password":"ci-flashflow-admin-pass-2026"}' \
+            | node -e "const d = JSON.parse(require('fs').readFileSync(0,'utf8')); console.log(d.data.accessToken);")
+          curl -fsS -H "Authorization: Bearer $TOKEN" http://localhost:8080/dashboard/telemetry | grep -q "ordersConfirmed"
+          curl -fsS http://localhost:16686/api/services | grep -q "api-gateway"
       - name: Tear down Compose stack
         if: always()
         run: docker compose down -v
@@ -101,11 +110,22 @@ jobs:
       - uses: actions/checkout@v4
       - name: Build ${{ matrix.service }} image
         run: docker build -t flashflow/${{ matrix.service }}:ci ./${{ matrix.service }}
-      - name: Scan image with Trivy
-        uses: aquasecurity/trivy-action@0.28.0
-        with:
-          image-ref: flashflow/${{ matrix.service }}:ci
-          format: table
-          exit-code: "1"
-          ignore-unfixed: true
-          severity: CRITICAL,HIGH
+      - name: Scan image with Trivy (official container image)
+        run: |
+          set +e
+          docker run --rm \
+            -v /var/run/docker.sock:/var/run/docker.sock \
+            aquasec/trivy:0.77.0 image \
+            --format table \
+            --exit-code 1 \
+            --ignore-unfixed \
+            --severity CRITICAL,HIGH \
+            flashflow/${{ matrix.service }}:ci > trivy-report.txt 2>&1
+          RC=$?
+          cat trivy-report.txt
+          if [ "$RC" -ne 0 ]; then
+            grep -E "CVE-|Total:|FATAL|ERROR" trivy-report.txt | head -n 15 | while IFS= read -r line; do
+              echo "::error::Trivy: $line"
+            done
+          fi
+          exit "$RC"

@@ -5,7 +5,7 @@ import { ApiResponse } from "../utils/api-response.js";
 import { AsyncHandler } from "../utils/async-handler.js";
 import { OrderStatusEnum } from "../utils/constants.js";
 import { processOrder } from "../services/order-saga.service.js";
-import { getStreamSnapshot } from "../services/outbox.service.js";
+import { getStreamSnapshot, resetClusterData } from "../services/outbox.service.js";
 import { traceHeaders } from "../utils/telemetry.js";
 
 const SAFE_ID = /^[A-Za-z0-9][A-Za-z0-9._:-]{0,127}$/;
@@ -161,4 +161,21 @@ const getOrderEvents = AsyncHandler(async (req, res) => {
   return res.status(200).json(new ApiResponse(200, snapshot, "Order event stream fetched"));
 });
 
-export { cancelOrder, createOrder, getOrder, getOrderEvents, getReconciliationState, listOrders };
+const resetOrdersAndState = AsyncHandler(async (req, res) => {
+  if (req.auth.role !== "admin") throw new ApiError(403, "Forbidden");
+  if (process.env.ENABLE_DEMO_RESET !== "true") {
+    throw new ApiError(403, "Demo reset is disabled. Set ENABLE_DEMO_RESET=true for local demo environments only.");
+  }
+  const result = await resetClusterData();
+  return res.status(200).json(new ApiResponse(200, result, "Orders, outbox, and Redis flash-sale state reset to zero"));
+});
+
+export {
+  cancelOrder,
+  createOrder,
+  getOrder,
+  getOrderEvents,
+  getReconciliationState,
+  listOrders,
+  resetOrdersAndState,
+};

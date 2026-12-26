@@ -24,23 +24,54 @@ services:
       REDIS_PASSWORD: ${REDIS_PASSWORD}
     networks: [flash-sale-net]
 
+  jaeger:
+    image: jaegertracing/all-in-one:1.60
+    ports:
+      - "16686:16686"
+    environment:
+      COLLECTOR_OTLP_ENABLED: "true"
+      MEMORY_MAX_TRACES: "5000"
+    networks: [flash-sale-net]
+
+  load-balancer:
+    image: nginx:alpine
+    ports:
+      - "3000:80"
+    volumes:
+      - ./nginx/nginx.conf:/etc/nginx/nginx.conf:ro
+    depends_on:
+      api-gateway: { condition: service_healthy }
+    healthcheck:
+      test: ["CMD", "wget", "-q", "-O", "-", "http://127.0.0.1/health/live"]
+      interval: 5s
+      timeout: 3s
+      retries: 10
+    networks: [flash-sale-net]
+
   api-gateway:
     build: ./api-gateway
-    ports:
-      - "3000:3000"
+    deploy:
+      replicas: ${GATEWAY_REPLICAS:-6}
     environment:
       PORT: 3000
       AUTH_SERVICE_URL: http://auth-service:3001/api/v1/auth
       STOCK_SERVICE_URL: http://stock-service:3002/api/v1/stock
       ORDER_SERVICE_URL: http://order-service:3003/api/v1/orders
+      REDIS_HOST: redis
+      REDIS_PORT: 6379
+      REDIS_PASSWORD: ${REDIS_PASSWORD}
       ACCESS_TOKEN_SECRET: ${ACCESS_TOKEN_SECRET}
       GATEWAY_SERVICE_SECRET: ${GATEWAY_SERVICE_SECRET}
       JWT_ISSUER: flashflow-auth
       JWT_AUDIENCE: flashflow-api
       ADMISSION_ENABLED: ${ADMISSION_ENABLED:-false}
+      ORDER_ENGINE_MODE: ${ORDER_ENGINE_MODE:-sync}
+      LOG_REQUESTS: ${LOG_REQUESTS:-error}
       CORS_ORIGIN: ${CORS_ORIGIN:-http://localhost:3000,http://localhost:8080}
-      OTEL_EXPORTER_OTLP_ENDPOINT: ${OTEL_EXPORTER_OTLP_ENDPOINT:-}
+      OTEL_EXPORTER_OTLP_ENDPOINT: ${OTEL_EXPORTER_OTLP_ENDPOINT:-http://jaeger:4318/v1/traces}
+      OTEL_SAMPLE_RATE: ${OTEL_SAMPLE_RATE:-0.05}
     depends_on:
+      redis: { condition: service_healthy }
       auth-service: { condition: service_healthy }
       stock-service: { condition: service_healthy }
       order-service: { condition: service_healthy }
@@ -64,7 +95,9 @@ services:
       BOOTSTRAP_ADMIN_EMAIL: ${BOOTSTRAP_ADMIN_EMAIL:-}
       BOOTSTRAP_ADMIN_USERNAME: ${BOOTSTRAP_ADMIN_USERNAME:-}
       BOOTSTRAP_ADMIN_PASSWORD: ${BOOTSTRAP_ADMIN_PASSWORD:-}
-      OTEL_EXPORTER_OTLP_ENDPOINT: ${OTEL_EXPORTER_OTLP_ENDPOINT:-}
+      LOG_REQUESTS: ${LOG_REQUESTS:-error}
+      OTEL_EXPORTER_OTLP_ENDPOINT: ${OTEL_EXPORTER_OTLP_ENDPOINT:-http://jaeger:4318/v1/traces}
+      OTEL_SAMPLE_RATE: ${OTEL_SAMPLE_RATE:-0.05}
     depends_on:
       mongodb: { condition: service_healthy }
     healthcheck:
@@ -87,7 +120,9 @@ services:
       ADMISSION_ENABLED: ${ADMISSION_ENABLED:-false}
       ADMISSION_GLOBAL_LIMIT: ${ADMISSION_GLOBAL_LIMIT:-500}
       ADMISSION_USER_LIMIT: ${ADMISSION_USER_LIMIT:-10}
-      OTEL_EXPORTER_OTLP_ENDPOINT: ${OTEL_EXPORTER_OTLP_ENDPOINT:-}
+      LOG_REQUESTS: ${LOG_REQUESTS:-error}
+      OTEL_EXPORTER_OTLP_ENDPOINT: ${OTEL_EXPORTER_OTLP_ENDPOINT:-http://jaeger:4318/v1/traces}
+      OTEL_SAMPLE_RATE: ${OTEL_SAMPLE_RATE:-0.05}
     depends_on:
       redis: { condition: service_healthy }
     healthcheck:
@@ -108,7 +143,10 @@ services:
       REDIS_PASSWORD: ${REDIS_PASSWORD}
       GATEWAY_SERVICE_SECRET: ${GATEWAY_SERVICE_SECRET}
       ORDER_SERVICE_SECRET: ${ORDER_SERVICE_SECRET}
-      OTEL_EXPORTER_OTLP_ENDPOINT: ${OTEL_EXPORTER_OTLP_ENDPOINT:-}
+      ENABLE_DEMO_RESET: ${ENABLE_DEMO_RESET:-false}
+      LOG_REQUESTS: ${LOG_REQUESTS:-error}
+      OTEL_EXPORTER_OTLP_ENDPOINT: ${OTEL_EXPORTER_OTLP_ENDPOINT:-http://jaeger:4318/v1/traces}
+      OTEL_SAMPLE_RATE: ${OTEL_SAMPLE_RATE:-0.05}
     depends_on:
       mongodb: { condition: service_healthy }
       redis: { condition: service_healthy }
@@ -126,12 +164,16 @@ services:
       - "8080:8080"
     environment:
       PORT: 8080
-      GATEWAY_ORIGIN: http://api-gateway:3000
+      ADMISSION_ENABLED: ${ADMISSION_ENABLED:-false}
+      ACCESS_TOKEN_SECRET: ${ACCESS_TOKEN_SECRET}
+      JWT_ISSUER: flashflow-auth
+      JWT_AUDIENCE: flashflow-api
+      GATEWAY_ORIGIN: http://load-balancer
       AUTH_ORIGIN: http://auth-service:3001
       STOCK_ORIGIN: http://stock-service:3002
       ORDER_ORIGIN: http://order-service:3003
     depends_on:
-      api-gateway: { condition: service_healthy }
+      load-balancer: { condition: service_healthy }
     healthcheck:
       test: ["CMD", "wget", "-q", "-O", "-", "http://localhost:8080/health/live"]
       interval: 5s
@@ -151,7 +193,7 @@ services:
       - "--storage.tsdb.path=/prometheus"
       - "--storage.tsdb.retention.time=7d"
     depends_on:
-      api-gateway: { condition: service_healthy }
+      load-balancer: { condition: service_healthy }
     networks: [flash-sale-net]
 
   grafana:

@@ -4,8 +4,10 @@ global:
 
 scrape_configs:
   - job_name: "api-gateway"
-    static_configs:
-      - targets: ["api-gateway:3000"]
+    dns_sd_configs:
+      - names: ["api-gateway"]
+        type: A
+        port: 3000
 
   - job_name: "auth-service"
     static_configs:

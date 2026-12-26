@@ -92,6 +92,10 @@ const reserveStock = AsyncHandler(async (req, res) => {
     IDEMPOTENCY_CONFLICT: 409,
     IDEMPOTENCY_ORPHANED: 409,
     RESERVATION_ID_CONFLICT: 409,
+    SALE_NOT_STARTED: 403,
+    SALE_ENDED: 410,
+    USER_LIMIT_EXCEEDED: 403,
+    QUEUE_REQUIRED: 429,
   };
   if (result.code === "RESERVED" || result.code === "DUPLICATE") {
     const successStatus = result.code === "RESERVED" ? 201 : 200;
