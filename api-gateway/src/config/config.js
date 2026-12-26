@@ -11,6 +11,7 @@ const _config = {
     jwtSecret: process.env.ACCESS_TOKEN_SECRET,
     jwtIssuer: process.env.JWT_ISSUER || "flashflow-auth",
     jwtAudience: process.env.JWT_AUDIENCE || "flashflow-api",
+    admissionEnabled: process.env.ADMISSION_ENABLED === "true",
     
     authServiceUrl: process.env.AUTH_SERVICE_URL || "http://localhost:3001/api/v1/auth",
     stockServiceUrl: process.env.STOCK_SERVICE_URL || "http://localhost:3002/api/v1/stock",

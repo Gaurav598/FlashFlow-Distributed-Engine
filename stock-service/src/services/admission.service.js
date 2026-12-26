@@ -20,12 +20,14 @@ return cjson.encode({admitted=true, globalCount=global_count, userCount=user_cou
 `;
 
 export function createAdmissionService(redis, options = {}) {
+  const enabled = options.enabled ?? process.env.ADMISSION_ENABLED === "true";
   const windowMs = options.windowMs ?? Number(process.env.ADMISSION_WINDOW_MS || 1000);
   const globalLimit = options.globalLimit ?? Number(process.env.ADMISSION_GLOBAL_LIMIT || 500);
   const userLimit = options.userLimit ?? Number(process.env.ADMISSION_USER_LIMIT || 10);
 
   return {
     async admit(userId) {
+      if (!enabled) return { admitted: true, bypassed: true };
       const bucket = Math.floor(Date.now() / windowMs);
       const raw = await redis.eval(
         ADMISSION_SCRIPT,

@@ -17,15 +17,17 @@ async function proxy(req, res, path, method = "GET") {
 }
 
 const createOrderProxy = AsyncHandler(async (req, res) => {
-  const admission = await serviceRequest(`${config.stockServiceUrl}/admission/orders`, {
-    method: "POST",
-    headers: { ...trustedHeaders(req.user), ...traceHeaders(req) },
-    body: { userId: String(req.user.sub || req.user._id) },
-  });
-  if (admission.status !== 200) {
-    const retryAfter = admission.headers.get("retry-after");
-    if (retryAfter) res.setHeader("Retry-After", retryAfter);
-    return res.status(admission.status).json(admission.data);
+  if (config.admissionEnabled) {
+    const admission = await serviceRequest(`${config.stockServiceUrl}/admission/orders`, {
+      method: "POST",
+      headers: { ...trustedHeaders(req.user), ...traceHeaders(req) },
+      body: { userId: String(req.user.sub || req.user._id) },
+    });
+    if (admission.status !== 200) {
+      const retryAfter = admission.headers.get("retry-after");
+      if (retryAfter) res.setHeader("Retry-After", retryAfter);
+      return res.status(admission.status).json(admission.data);
+    }
   }
   return proxy(req, res, "/", "POST");
 });
