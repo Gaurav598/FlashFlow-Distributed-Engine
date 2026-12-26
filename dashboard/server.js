@@ -39,6 +39,9 @@ function sendJson(res, status, payload) {
   res.end(JSON.stringify(payload));
 }
 
+// DEMO-ONLY LOAD GENERATOR: Mints HS256 JWTs in memory solely so bundled k6 can benchmark
+// the order/inventory hot path with 40,000+ unique buyer identities without spending minutes on bcrypt.
+// Never pass ACCESS_TOKEN_SECRET to a UI/dashboard container in production.
 function mintSimToken(userId, nowSec) {
   const payloadB64 = Buffer.from(JSON.stringify({
     sub: userId,

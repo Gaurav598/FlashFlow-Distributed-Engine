@@ -163,6 +163,9 @@ const getOrderEvents = AsyncHandler(async (req, res) => {
 
 const resetOrdersAndState = AsyncHandler(async (req, res) => {
   if (req.auth.role !== "admin") throw new ApiError(403, "Forbidden");
+  if (process.env.ENABLE_DEMO_RESET !== "true") {
+    throw new ApiError(403, "Demo reset is disabled. Set ENABLE_DEMO_RESET=true for local demo environments only.");
+  }
   const result = await resetClusterData();
   return res.status(200).json(new ApiResponse(200, result, "Orders, outbox, and Redis flash-sale state reset to zero"));
 });

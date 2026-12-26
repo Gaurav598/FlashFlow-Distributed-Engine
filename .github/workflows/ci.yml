@@ -110,11 +110,13 @@ jobs:
       - uses: actions/checkout@v4
       - name: Build ${{ matrix.service }} image
         run: docker build -t flashflow/${{ matrix.service }}:ci ./${{ matrix.service }}
-      - name: Scan image with Trivy
-        uses: aquasecurity/trivy-action@0.28.0
-        with:
-          image-ref: flashflow/${{ matrix.service }}:ci
-          format: table
-          exit-code: "1"
-          ignore-unfixed: true
-          severity: CRITICAL,HIGH
+      - name: Scan image with Trivy (official container image)
+        run: |
+          docker run --rm \
+            -v /var/run/docker.sock:/var/run/docker.sock \
+            aquasec/trivy:0.77.0 image \
+            --format table \
+            --exit-code 1 \
+            --ignore-unfixed \
+            --severity CRITICAL,HIGH \
+            flashflow/${{ matrix.service }}:ci

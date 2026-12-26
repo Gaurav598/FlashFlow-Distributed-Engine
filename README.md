@@ -4,6 +4,23 @@ FlashFlow is a production-grade distributed flash-sale inventory & order engine 
 - **Sync Reservation Saga** (`ORDER_ENGINE_MODE=sync`): strict immediate MongoDB intent + atomic Redis reservation + lease-fenced commit for immediate durable confirmation.
 - **Async Redis-First Fast Path** (`ORDER_ENGINE_MODE=fast` or `X-Engine-Mode: fast`): single-RTT atomic Redis Lua (`EVALSHA`) + Redis Streams (`ff:events:fast-orders`) + batched MongoDB `bulkWrite` persistence (**15,377 RPS — 600,000 requests in 37.9s, p95 = 24.42 ms, 0.00% errors, 0 overselling**).
 
+## Live Control Plane & Observability
+
+![FlashFlow Control Plane — 300k Requests / 40k Unique Users / 36k Stock](docs/screenshots/dashboard-300k-live.png)
+
+<details>
+<summary><strong>More Screenshots — Login Gate, Jaeger Tracing &amp; Grafana Overview</strong></summary>
+
+| Admin Sign-In Gate | Distributed Tracing (Jaeger) |
+|---|---|
+| ![FlashFlow Admin Login](docs/screenshots/dashboard-login.png) | ![Jaeger Traces](docs/screenshots/jaeger-traces.png) |
+
+**Grafana Auto-Provisioned Overview (`:3005`)**
+
+![Grafana Overview](docs/screenshots/grafana-overview.png)
+
+</details>
+
 ## Before vs. After Benchmark Proof
 
 Measured on the same workstation (AMD Ryzen 7 7840HS, Docker Compose, 200 VUs, 50,000 stock, zero overselling):
@@ -11,8 +28,11 @@ Measured on the same workstation (AMD Ryzen 7 7840HS, Docker Compose, 200 VUs, 5
 | Engine Mode | Topology | Requests | Duration | Sustained RPS | p95 Latency | Error Rate | Oversell | Durable MongoDB |
 |---|---|---|---|---|---|---|---|---|
 | **Sync Saga** (Before) | 1× `api-gateway` + Mongo write/order | 43,963 / 300k | 2m 00s | **362 req/s** | 655.55 ms | 0.78% | **0** | 100% immediate |
-| **Async Fast-Path** (Host k6 via WSL2 proxy) | Nginx + 6× `api-gateway` + Redis Lua | 61,010 (25k stock) | 20.0 s | **2,804 req/s** | 90.68 ms | **0.00%** | **0** | 25,000 / 25,000 |
-| **Async Fast-Path** (In-Docker k6 → Nginx) | Nginx + 6× `api-gateway` + Redis Lua + `bulkWrite` | **600,000** (50k stock) | **37.9 s** | **15,377 req/s** | **24.42 ms** | **0.00%** | **0** | **50,000 / 50,000** |
+| **Async Fast-Path** (Windows `k6` → WSL2 proxy) | Nginx + 6× `api-gateway` + Redis Lua | 61,010 (25k stock) | 20.0 s | **2,804 req/s** | 90.68 ms | **0.00%** | **0** | 25,000 / 25,000 |
+| **Async Fast-Path** (Dashboard `k6` · 40k unique users) | Nginx + 6× `api-gateway` + Redis Lua + `bulkWrite` | **300,000** (36k stock) | **26.8 s** | **11,541 req/s** | **28.63 ms** | **0.00%** | **0** | **36,000 / 36,000** |
+| **Async Fast-Path** (In-Docker `k6` → Nginx) | Nginx + 6× `api-gateway` + Redis Lua + `bulkWrite` | **600,000** (50k stock) | **37.9 s** | **15,377 req/s** | **24.42 ms** | **0.00%** | **0** | **50,000 / 50,000** |
+
+> **Honest Scope & Production Notes:** Benchmarks above ran on a single local workstation (AMD Ryzen 7 7840HS, single-node Redis `appendfsync everysec`, in-Docker `k6`). In production, cross-AZ latency, Redis Cluster/Sentinel quorum (`appendfsync always` if strict zero-loss on `202` acks is required), and MongoDB Replica Set sizing determine throughput. The local `dashboard` container receives `ACCESS_TOKEN_SECRET` solely so its bundled `k6` load generator can mint 40,000+ buyer JWTs without bcrypt CPU contention — **do not deploy `dashboard` with signing keys in production.** Destructive `Reset 0` (`POST /api/v1/orders/admin/reset`) is gated behind `ENABLE_DEMO_RESET=true` (disabled by default).
 
 ## Flagship Features Implemented
 

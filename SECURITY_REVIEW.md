@@ -14,6 +14,7 @@
 - Downstream HTTP calls have bounded timeouts and client responses hide unexpected internal errors.
 - Login errors do not distinguish unknown email from wrong password. Cookies are HTTP-only, SameSite strict, and secure in production.
 - No production secret values are committed. Kubernetes secrets are created from a Git-ignored environment file.
+- Destructive reset (`POST /api/v1/orders/admin/reset`) requires `admin` role **and** explicit opt-in `ENABLE_DEMO_RESET=true` (disabled by default outside local demos).
 - Containers run as non-root with dropped capabilities in the Kubernetes baseline.
 
 ## Threats resolved from the original implementation
@@ -38,3 +39,5 @@
 - Fixed-window admission is intentionally simple and can allow boundary bursts.
 - Kubernetes TLS host/certificate and a production secret manager must be configured by the deployer.
 - MongoDB authentication and replica-set TLS are not configured in the local/baseline manifests.
+- The local-only Control Plane Dashboard container holds `ACCESS_TOKEN_SECRET` solely so its bundled `k6` load generator can mint 40,000+ buyer JWTs without bcrypt CPU contention during benchmarks. Do not deploy `dashboard` with signing keys in production.
+- The API Gateway maintains a bounded in-memory verified-JWT cache (65,536 entries) for high-RPS performance; logout/revocation waits for token expiry unless paired with a short TTL or Redis denylist.
