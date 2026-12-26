@@ -112,6 +112,7 @@ jobs:
         run: docker build -t flashflow/${{ matrix.service }}:ci ./${{ matrix.service }}
       - name: Scan image with Trivy (official container image)
         run: |
+          set +e
           docker run --rm \
             -v /var/run/docker.sock:/var/run/docker.sock \
             aquasec/trivy:0.77.0 image \
@@ -119,4 +120,12 @@ jobs:
             --exit-code 1 \
             --ignore-unfixed \
             --severity CRITICAL,HIGH \
-            flashflow/${{ matrix.service }}:ci
+            flashflow/${{ matrix.service }}:ci > trivy-report.txt 2>&1
+          RC=$?
+          cat trivy-report.txt
+          if [ "$RC" -ne 0 ]; then
+            grep -E "CVE-|Total:|FATAL|ERROR" trivy-report.txt | head -n 15 | while IFS= read -r line; do
+              echo "::error::Trivy: $line"
+            done
+          fi
+          exit "$RC"
