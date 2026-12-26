@@ -121,6 +121,7 @@ const getOrderProxy = AsyncHandler((req, res) => proxy(req, res, `/${encodeURICo
 const cancelOrderProxy = AsyncHandler((req, res) => proxy(req, res,
   `/${encodeURIComponent(req.params.orderId)}/cancel`, "POST"));
 const getOrderEventsProxy = AsyncHandler((req, res) => proxy(req, res, "/events/stream"));
+const resetClusterProxy = AsyncHandler((req, res) => proxy(req, res, "/admin/reset", "POST"));
 const getReconciliationProxy = AsyncHandler((req, res) => proxy(req, res,
   `/reconciliation/${encodeURIComponent(req.params.productId)}`));
 
@@ -132,4 +133,5 @@ export {
   getOrderProxy,
   getReconciliationProxy,
   listOrdersProxy,
+  resetClusterProxy,
 };

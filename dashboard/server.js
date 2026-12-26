@@ -1,14 +1,19 @@
 import http from "node:http";
+import crypto from "node:crypto";
 import fs from "node:fs/promises";
 import path from "node:path";
+import { spawn } from "node:child_process";
 import { fileURLToPath } from "node:url";
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
 const PUBLIC_DIR = path.join(__dirname, "public");
 const PORT = Number(process.env.PORT || 8080);
 const ADMISSION_ENABLED = process.env.ADMISSION_ENABLED === "true";
+const JWT_SECRET = process.env.ACCESS_TOKEN_SECRET || "";
+const JWT_ISSUER = process.env.JWT_ISSUER || "flashflow-auth";
+const JWT_AUDIENCE = process.env.JWT_AUDIENCE || "flashflow-api";
 
-const GATEWAY_ORIGIN = (process.env.GATEWAY_ORIGIN || "http://api-gateway:3000").replace(/\/$/, "");
+const GATEWAY_ORIGIN = (process.env.GATEWAY_ORIGIN || "http://load-balancer").replace(/\/$/, "");
 const AUTH_ORIGIN = (process.env.AUTH_ORIGIN || "http://auth-service:3001").replace(/\/$/, "");
 const STOCK_ORIGIN = (process.env.STOCK_ORIGIN || "http://stock-service:3002").replace(/\/$/, "");
 const ORDER_ORIGIN = (process.env.ORDER_ORIGIN || "http://order-service:3003").replace(/\/$/, "");
@@ -21,7 +26,10 @@ const MIME = {
   ".svg": "image/svg+xml",
 };
 
-let simulationRunning = false;
+const JWT_HEADER_B64 = Buffer.from(JSON.stringify({ alg: "HS256", typ: "JWT" })).toString("base64url");
+
+let activeSim = null;
+let activeChild = null;
 
 function sendJson(res, status, payload) {
   res.writeHead(status, {
@@ -29,6 +37,30 @@ function sendJson(res, status, payload) {
     "Cache-Control": "no-store",
   });
   res.end(JSON.stringify(payload));
+}
+
+function mintSimToken(userId, nowSec) {
+  const payloadB64 = Buffer.from(JSON.stringify({
+    sub: userId,
+    _id: userId,
+    role: "user",
+    iss: JWT_ISSUER,
+    aud: JWT_AUDIENCE,
+    iat: nowSec,
+    exp: nowSec + 3600,
+  })).toString("base64url");
+  const signingInput = `${JWT_HEADER_B64}.${payloadB64}`;
+  const sig = crypto.createHmac("sha256", JWT_SECRET).update(signingInput).digest("base64url");
+  return `${signingInput}.${sig}`;
+}
+
+async function writeSimTokensFile(count, runId, filePath) {
+  const nowSec = Math.floor(Date.now() / 1000);
+  const chunks = [];
+  for (let i = 0; i < count; i += 1) {
+    chunks.push(mintSimToken(`sim-${runId}-${i}`, nowSec));
+  }
+  await fs.writeFile(filePath, `${chunks.join("\n")}\n`, "utf8");
 }
 
 function sumMetric(text, name, labelFilter = {}) {
@@ -97,7 +129,6 @@ async function gatewayJson(apiPath, { method = "GET", headers = {}, body, timeou
   }
 }
 
-// Fast zero-DB stateless JWT + role="admin" check via api-gateway.
 async function verifyAdminSession(req) {
   const headers = extractAuthHeaders(req);
   if (!headers.authorization && !headers.cookie) {
@@ -120,10 +151,8 @@ async function handleTelemetry(req, res) {
     return sendJson(res, auth.status, { success: false, statusCode: auth.status, message: auth.message });
   }
 
-  const [streamRes, gw, authMetrics, order, stock] = await Promise.all([
+  const [streamRes, order, stock] = await Promise.all([
     gatewayJson("/api/v1/orders/events/stream", { headers: auth.authHeaders, timeoutMs: 5000 }),
-    fetchMetrics(GATEWAY_ORIGIN),
-    fetchMetrics(AUTH_ORIGIN),
     fetchMetrics(ORDER_ORIGIN),
     fetchMetrics(STOCK_ORIGIN),
   ]);
@@ -154,10 +183,7 @@ async function handleTelemetry(req, res) {
     paymentStreamLength: snap.paymentStreamLength ?? 0,
     fastStreamLength: snap.fastStreamLength ?? 0,
     recentEvents: snap.recentEvents || [],
-    admissionAdmitted: sumMetric(stock, "flashflow_admission_decisions_total", { outcome: "admitted" }),
     admissionRejected: sumMetric(stock, "flashflow_admission_decisions_total", { outcome: "rejected" }),
-    gatewayRequests: sumMetric(gw, "flashflow_http_requests_total"),
-    authRequests: sumMetric(authMetrics, "flashflow_http_requests_total"),
     updatedAt: new Date().toISOString(),
   };
 
@@ -175,44 +201,147 @@ async function readBody(req) {
   return chunks.length ? Buffer.concat(chunks) : undefined;
 }
 
-async function runPool(items, concurrency, worker) {
-  const results = new Array(items.length);
-  let cursor = 0;
-  async function next() {
-    while (cursor < items.length) {
-      const idx = cursor;
-      cursor += 1;
-      results[idx] = await worker(items[idx], idx);
+async function runK6FlashSale({ runId, productId, buyers, stock, userPool, durationSec, engineMode, authHeaders }) {
+  const tokenFile = `/tmp/ff-sim-tokens-${runId}.txt`;
+  const summaryFile = `/tmp/ff-sim-summary-${runId}.json`;
+
+  try {
+    activeSim.phase = "minting-users";
+    const mintStart = performance.now();
+    await writeSimTokensFile(userPool, runId, tokenFile);
+    activeSim.mintMs = Math.round(performance.now() - mintStart);
+
+    const vus = engineMode === "fast"
+      ? (buyers >= 50_000 || durationSec > 0 ? 200 : buyers >= 5_000 ? 120 : 60)
+      : Math.min(60, Math.max(10, Math.floor(buyers / 5)));
+
+    activeSim.phase = "running";
+    activeSim.vus = vus;
+    activeSim.waveStartedAt = Date.now();
+
+    const child = spawn("k6", ["run", "--no-color", path.join(__dirname, "sim-k6.js")], {
+      env: {
+        ...process.env,
+        BASE_URL: `${GATEWAY_ORIGIN}/api/v1`,
+        PRODUCT_ID: productId,
+        RUN_ID: String(runId),
+        ENGINE_MODE: engineMode,
+        ITERATIONS: String(buyers),
+        DURATION_SEC: String(durationSec),
+        VUS: String(vus),
+        TOKEN_FILE: tokenFile,
+        SUMMARY_FILE: summaryFile,
+      },
+      stdio: ["ignore", "pipe", "pipe"],
+    });
+    activeChild = child;
+
+    let stderrTail = "";
+    const parseProgress = (chunk) => {
+      const text = chunk.toString("utf8");
+      const iterMatch = text.match(/(\d+)\s+complete/i) || text.match(/(\d+)\/\d+\s+shared iters/i);
+      if (iterMatch) {
+        const completed = Number(iterMatch[1]) || 0;
+        if (completed > activeSim.liveCompleted) {
+          activeSim.liveCompleted = completed;
+          const elapsedSec = Math.max(0.1, (Date.now() - activeSim.waveStartedAt) / 1000);
+          activeSim.liveRps = Number((completed / elapsedSec).toFixed(1));
+        }
+      }
+    };
+    child.stdout.on("data", parseProgress);
+    child.stderr.on("data", (chunk) => {
+      parseProgress(chunk);
+      stderrTail = (stderrTail + chunk.toString("utf8")).slice(-2000);
+    });
+
+    const exitCode = await new Promise((resolve) => {
+      child.on("close", (code) => resolve(code ?? 1));
+      child.on("error", () => resolve(1));
+    });
+    activeChild = null;
+
+    if (activeSim.cancelled) {
+      activeSim.phase = "cancelled";
+      activeSim.running = false;
+      activeSim.finishedAt = Date.now();
+      return;
     }
+
+    const durationMs = Math.max(1, Date.now() - activeSim.waveStartedAt);
+    let summaryJson = null;
+    try {
+      const raw = await fs.readFile(summaryFile, "utf8");
+      summaryJson = JSON.parse(raw);
+    } catch {}
+
+    const inv = await gatewayJson(`/api/v1/stock/products/${productId}`, { headers: authHeaders });
+    const invData = inv.payload?.data || null;
+
+    if (!summaryJson) {
+      activeSim.phase = "error";
+      activeSim.running = false;
+      activeSim.error = stderrTail || `k6 exited with code ${exitCode}`;
+      activeSim.finishedAt = Date.now();
+      return;
+    }
+
+    const m = summaryJson.metrics || {};
+    const totalSent = Math.round(m.iterations?.values?.count || 0);
+    const rps = Number((m.http_reqs?.values?.rate || ((totalSent / durationMs) * 1000)).toFixed(1));
+    const dur = m.http_req_duration?.values || {};
+    const counts = {
+      confirmed: Math.round(m.orders_confirmed?.values?.count || 0),
+      rejected: Math.round(m.orders_rejected?.values?.count || 0),
+      rateLimited: Math.round(m.orders_rate_limited?.values?.count || 0),
+      pending: Math.round(m.orders_pending?.values?.count || 0),
+      unexpected: Math.round(m.orders_unexpected?.values?.count || 0),
+    };
+    const invariantOk = Boolean(
+      invData
+      && invData.initial === invData.available + invData.reserved + invData.sold
+      && invData.sold <= stock,
+    );
+
+    activeSim.phase = "completed";
+    activeSim.running = false;
+    activeSim.finishedAt = Date.now();
+    activeSim.liveCompleted = totalSent;
+    activeSim.liveRps = rps;
+    activeSim.result = {
+      mode: durationSec > 0 ? "timed-flash-sale" : "flash-sale",
+      engineMode,
+      productId,
+      buyers: totalSent,
+      requestedDurationSec: durationSec || null,
+      stock,
+      userPool,
+      vus,
+      mintUsersMs: activeSim.mintMs,
+      durationMs,
+      rps,
+      latency: {
+        avgMs: Number((dur.avg || 0).toFixed(2)),
+        p50Ms: Number((dur.med || 0).toFixed(2)),
+        p90Ms: Number((dur["p(90)"] || 0).toFixed(2)),
+        p95Ms: Number((dur["p(95)"] || 0).toFixed(2)),
+        maxMs: Number((dur.max || 0).toFixed(2)),
+      },
+      counts,
+      finalInventory: invData
+        ? { initial: invData.initial, available: invData.available, reserved: invData.reserved, sold: invData.sold }
+        : null,
+      zeroOversellInvariant: invariantOk ? "PASS" : "FAIL",
+    };
+  } catch (error) {
+    activeSim.phase = "error";
+    activeSim.running = false;
+    activeSim.error = error.message;
+    activeSim.finishedAt = Date.now();
+  } finally {
+    await fs.unlink(tokenFile).catch(() => {});
+    await fs.unlink(summaryFile).catch(() => {});
   }
-  const runners = Array.from({ length: Math.min(concurrency, items.length) }, () => next());
-  await Promise.all(runners);
-  return results;
-}
-
-function percentile(sorted, p) {
-  if (!sorted.length) return 0;
-  const idx = Math.min(sorted.length - 1, Math.max(0, Math.ceil((p / 100) * sorted.length) - 1));
-  return Number(sorted[idx].toFixed(1));
-}
-
-async function provisionBuyers(count, runId) {
-  const password = "sim-buyer-password-123";
-  const indices = Array.from({ length: count }, (_, i) => i);
-  const tokens = await runPool(indices, 5, async (i) => {
-    const email = `sim-${runId}-${i}@flashflow.local`;
-    const username = `sim_${runId}_${i}`;
-    await gatewayJson("/api/v1/auth/register", {
-      method: "POST",
-      body: { email, username, password },
-    });
-    const login = await gatewayJson("/api/v1/auth/login", {
-      method: "POST",
-      body: { email, password },
-    });
-    return login.ok ? login.payload?.data?.accessToken : null;
-  });
-  return tokens.filter(Boolean);
 }
 
 async function handleSimulateFlashSale(req, res) {
@@ -220,8 +349,11 @@ async function handleSimulateFlashSale(req, res) {
   if (!auth.ok) {
     return sendJson(res, auth.status, { success: false, statusCode: auth.status, message: auth.message });
   }
-  if (simulationRunning) {
-    return sendJson(res, 409, { success: false, message: "A simulation is already running. Please wait." });
+  if (activeSim?.running) {
+    return sendJson(res, 409, { success: false, message: "A simulation is already running. Stop it or wait for it to finish." });
+  }
+  if (!JWT_SECRET || JWT_SECRET.length < 32) {
+    return sendJson(res, 500, { success: false, message: "Dashboard ACCESS_TOKEN_SECRET is not configured." });
   }
 
   let body = {};
@@ -236,131 +368,119 @@ async function handleSimulateFlashSale(req, res) {
   const stock = Number(body.stock);
   const userPool = Number(body.userPool);
   const durationSec = body.durationSec === undefined || body.durationSec === "" ? 0 : Number(body.durationSec);
-  const engineMode = body.engineMode === "fast" || body.engineMode === "sync" ? body.engineMode : "";
-  const maxBuyers = engineMode === "fast" ? 25_000 : 5_000;
-  const workerConcurrency = engineMode === "fast" ? 100 : 40;
+  let engineMode = body.engineMode === "fast" || body.engineMode === "sync" ? body.engineMode : "";
 
-  if (!Number.isInteger(stock) || stock < 1 || stock > 100_000) {
-    return sendJson(res, 400, { success: false, message: "Stock must be an integer between 1 and 100,000." });
+  if (!engineMode) {
+    const health = await gatewayJson("/api/v1/system/health", { timeoutMs: 2500 });
+    engineMode = health.payload?.data?.engineMode === "fast" ? "fast" : "sync";
   }
-  if (!Number.isInteger(userPool) || userPool < 1 || userPool > 50) {
-    return sendJson(res, 400, { success: false, message: "User Pool must be an integer between 1 and 50 (each user triggers bcrypt signup + login)." });
+
+  if (!Number.isInteger(stock) || stock < 1 || stock > 500_000) {
+    return sendJson(res, 400, { success: false, message: "Stock must be an integer between 1 and 500,000." });
+  }
+  if (!Number.isInteger(userPool) || userPool < 1 || userPool > 100_000) {
+    return sendJson(res, 400, { success: false, message: "Unique Users must be an integer between 1 and 100,000." });
   }
   if (!Number.isInteger(durationSec) || (durationSec !== 0 && (durationSec < 5 || durationSec > 120))) {
-    return sendJson(res, 400, { success: false, message: "Duration must be 0 (fixed buyers mode) or an integer between 5 and 120 seconds." });
+    return sendJson(res, 400, { success: false, message: "Duration must be 0 (fixed requests) or between 5 and 120 seconds." });
   }
-  if (durationSec === 0 && (!Number.isInteger(buyers) || buyers < 5 || buyers > maxBuyers)) {
+  const maxBuyers = engineMode === "fast" ? 1_000_000 : 25_000;
+  if (durationSec === 0 && (!Number.isInteger(buyers) || buyers < 10 || buyers > maxBuyers)) {
     return sendJson(res, 400, {
       success: false,
-      message: `Buyers must be an integer between 5 and ${maxBuyers.toLocaleString()} in ${engineMode || "default"} dashboard mode (use k6 in terminal for 600k+ requests).`,
+      message: `Total Requests must be between 10 and ${maxBuyers.toLocaleString()} in ${engineMode} mode.`,
     });
   }
 
-  simulationRunning = true;
-  try {
-    const runId = Date.now();
-    const productId = `flash-${runId}`;
+  const runId = Date.now();
+  const productId = `flash-${runId}`;
+  const init = await gatewayJson(`/api/v1/stock/products/${productId}`, {
+    method: "PUT",
+    headers: auth.authHeaders,
+    body: { quantity: stock },
+  });
+  if (!init.ok) {
+    return sendJson(res, init.status, { success: false, message: init.payload?.message || "Failed to initialize stock" });
+  }
 
-    const init = await gatewayJson(`/api/v1/stock/products/${productId}`, {
-      method: "PUT",
+  activeSim = {
+    runId,
+    productId,
+    engineMode,
+    targetRequests: durationSec > 0 ? 0 : buyers,
+    durationSec,
+    stock,
+    userPool,
+    vus: 0,
+    phase: "preparing",
+    running: true,
+    cancelled: false,
+    startedAt: Date.now(),
+    waveStartedAt: 0,
+    finishedAt: 0,
+    mintMs: 0,
+    liveCompleted: 0,
+    liveRps: 0,
+    error: null,
+    result: null,
+  };
+
+  runK6FlashSale({ runId, productId, buyers, stock, userPool, durationSec, engineMode, authHeaders: auth.authHeaders });
+
+  return sendJson(res, 202, {
+    success: true,
+    data: { runId, productId, engineMode, stock, userPool, targetRequests: buyers, durationSec, status: "running" },
+  });
+}
+
+async function handleSimulateStatus(req, res) {
+  const auth = await verifyAdminSession(req);
+  if (!auth.ok) {
+    return sendJson(res, auth.status, { success: false, statusCode: auth.status, message: auth.message });
+  }
+  if (!activeSim) {
+    return sendJson(res, 200, { success: true, data: { running: false, phase: "idle", result: null } });
+  }
+
+  let liveInventory = activeSim.result?.finalInventory || null;
+  if (activeSim.running && activeSim.productId) {
+    const inv = await gatewayJson(`/api/v1/stock/products/${activeSim.productId}`, {
       headers: auth.authHeaders,
-      body: { quantity: stock },
+      timeoutMs: 1500,
     });
-    if (!init.ok) {
-      return sendJson(res, init.status, { success: false, message: init.payload?.message || "Failed to initialize stock" });
+    if (inv.ok && inv.payload?.data) {
+      const d = inv.payload.data;
+      liveInventory = { initial: d.initial, available: d.available, reserved: d.reserved, sold: d.sold };
     }
-
-    const tokens = await provisionBuyers(userPool, runId);
-    if (!tokens.length) {
-      return sendJson(res, 500, { success: false, message: "Could not provision simulation buyers" });
-    }
-
-    const modeHeader = engineMode ? { "x-engine-mode": engineMode } : {};
-    const waveStart = performance.now();
-    let results;
-    if (durationSec > 0) {
-      const deadline = Date.now() + durationSec * 1000;
-      const collected = [];
-      let seq = 0;
-      const workers = Array.from({ length: workerConcurrency }, async () => {
-        while (Date.now() < deadline) {
-          const i = seq;
-          seq += 1;
-          const r = await gatewayJson("/api/v1/orders", {
-            method: "POST",
-            headers: {
-              authorization: `Bearer ${tokens[i % tokens.length]}`,
-              "idempotency-key": `sim-${runId}-${i}`,
-              ...modeHeader,
-            },
-            body: { productId, quantity: 1 },
-            timeoutMs: 10_000,
-          });
-          collected.push(r);
-        }
-      });
-      await Promise.all(workers);
-      results = collected;
-    } else {
-      const jobs = Array.from({ length: buyers }, (_, i) => i);
-      results = await runPool(jobs, workerConcurrency, (i) =>
-        gatewayJson("/api/v1/orders", {
-          method: "POST",
-          headers: {
-            authorization: `Bearer ${tokens[i % tokens.length]}`,
-            "idempotency-key": `sim-${runId}-${i}`,
-            ...modeHeader,
-          },
-          body: { productId, quantity: 1 },
-          timeoutMs: 10_000,
-        }),
-      );
-    }
-    const durationMs = Math.max(1, Math.round(performance.now() - waveStart));
-    const totalSent = results.length;
-
-    const counts = { confirmed: 0, rejected: 0, rateLimited: 0, pending: 0, unexpected: 0 };
-    const latencies = [];
-    for (const r of results) {
-      latencies.push(r.latencyMs);
-      if (r.status === 429) counts.rateLimited += 1;
-      else if (r.payload?.data?.status === "confirmed") counts.confirmed += 1;
-      else if (r.payload?.data?.status === "rejected" || r.status === 409) counts.rejected += 1;
-      else if (r.status === 202) counts.pending += 1;
-      else counts.unexpected += 1;
-    }
-    latencies.sort((a, b) => a - b);
-
-    const inv = await gatewayJson(`/api/v1/stock/products/${productId}`, { headers: auth.authHeaders });
-    const d = inv.payload?.data;
-    const invariantOk = Boolean(d && d.initial === d.available + d.reserved + d.sold && d.sold <= stock);
-
-    return sendJson(res, 200, {
-      success: true,
-      data: {
-        mode: durationSec > 0 ? "timed-flash-sale" : "flash-sale",
-        engineMode: engineMode || "cluster-default",
-        productId,
-        buyers: totalSent,
-        requestedDurationSec: durationSec || null,
-        stock,
-        userPool: tokens.length,
-        durationMs,
-        rps: Number(((totalSent / durationMs) * 1000).toFixed(1)),
-        latency: {
-          avgMs: Number((latencies.reduce((a, b) => a + b, 0) / Math.max(1, latencies.length)).toFixed(1)),
-          p50Ms: percentile(latencies, 50),
-          p95Ms: percentile(latencies, 95),
-          maxMs: Number((latencies[latencies.length - 1] || 0).toFixed(1)),
-        },
-        counts,
-        finalInventory: d ? { initial: d.initial, available: d.available, reserved: d.reserved, sold: d.sold } : null,
-        zeroOversellInvariant: invariantOk ? "PASS" : "FAIL",
-      },
-    });
-  } finally {
-    simulationRunning = false;
   }
+
+  const now = Date.now();
+  const elapsedMs = activeSim.running
+    ? (activeSim.waveStartedAt ? now - activeSim.waveStartedAt : now - activeSim.startedAt)
+    : (activeSim.result?.durationMs || (activeSim.finishedAt - activeSim.startedAt));
+
+  return sendJson(res, 200, {
+    success: true,
+    data: {
+      ...activeSim,
+      elapsedMs: Math.max(0, elapsedMs),
+      liveInventory,
+    },
+  });
+}
+
+async function handleSimulateStop(req, res) {
+  const auth = await verifyAdminSession(req);
+  if (!auth.ok) {
+    return sendJson(res, auth.status, { success: false, statusCode: auth.status, message: auth.message });
+  }
+  if (activeSim?.running) {
+    activeSim.cancelled = true;
+    if (activeChild) {
+      try { activeChild.kill("SIGTERM"); } catch {}
+    }
+  }
+  return sendJson(res, 200, { success: true, message: "Stop requested" });
 }
 
 async function handleSimulateDuplicates(req, res) {
@@ -368,65 +488,78 @@ async function handleSimulateDuplicates(req, res) {
   if (!auth.ok) {
     return sendJson(res, auth.status, { success: false, statusCode: auth.status, message: auth.message });
   }
-  if (simulationRunning) {
-    return sendJson(res, 409, { success: false, message: "A simulation is already running. Please wait." });
+  if (activeSim?.running) {
+    return sendJson(res, 409, { success: false, message: "Wait for active simulation to complete." });
   }
 
-  simulationRunning = true;
-  try {
-    const runId = Date.now();
-    const productId = `dup-${runId}`;
-    await gatewayJson(`/api/v1/stock/products/${productId}`, {
-      method: "PUT",
-      headers: auth.authHeaders,
-      body: { quantity: 5 },
-    });
+  const runId = Date.now();
+  const productId = `dup-${runId}`;
+  await gatewayJson(`/api/v1/stock/products/${productId}`, {
+    method: "PUT",
+    headers: auth.authHeaders,
+    body: { quantity: 5 },
+  });
 
-    const [token] = await provisionBuyers(1, runId);
-    if (!token) {
-      return sendJson(res, 500, { success: false, message: "Could not provision buyer" });
+  const token = mintSimToken(`dup-user-${runId}`, Math.floor(Date.now() / 1000));
+  const key = `dup-storm-${runId}`;
+  const waveStart = performance.now();
+  const results = await Promise.all(
+    Array.from({ length: 20 }, () =>
+      gatewayJson("/api/v1/orders", {
+        method: "POST",
+        headers: { authorization: `Bearer ${token}`, "idempotency-key": key },
+        body: { productId, quantity: 1 },
+        timeoutMs: 10_000,
+      }),
+    ),
+  );
+  const durationMs = Math.max(1, Math.round(performance.now() - waveStart));
+  const orderIds = [...new Set(results.map((r) => r.payload?.data?.id).filter(Boolean))];
+  const httpStatuses = results.reduce((acc, r) => {
+    acc[r.status] = (acc[r.status] || 0) + 1;
+    return acc;
+  }, {});
+  const inv = await gatewayJson(`/api/v1/stock/products/${productId}`, { headers: auth.authHeaders });
+  const d = inv.payload?.data;
+  const passed = orderIds.length === 1 && d?.sold === 1;
+
+  return sendJson(res, 200, {
+    success: true,
+    data: {
+      mode: "duplicate-storm",
+      productId,
+      durationMs,
+      requestsSent: 20,
+      uniqueOrderIds: orderIds,
+      httpStatuses,
+      soldUnits: d?.sold ?? 0,
+      finalInventory: d ? { initial: d.initial, available: d.available, reserved: d.reserved, sold: d.sold } : null,
+      idempotencyCheck: passed ? "PASS" : "FAIL",
+    },
+  });
+}
+
+async function handleResetAll(req, res) {
+  const auth = await verifyAdminSession(req);
+  if (!auth.ok) {
+    return sendJson(res, auth.status, { success: false, statusCode: auth.status, message: auth.message });
+  }
+  if (activeSim?.running) {
+    activeSim.cancelled = true;
+    if (activeChild) {
+      try { activeChild.kill("SIGTERM"); } catch {}
     }
-
-    const key = `dup-storm-${runId}`;
-    const waveStart = performance.now();
-    const results = await Promise.all(
-      Array.from({ length: 20 }, () =>
-        gatewayJson("/api/v1/orders", {
-          method: "POST",
-          headers: { authorization: `Bearer ${token}`, "idempotency-key": key },
-          body: { productId, quantity: 1 },
-          timeoutMs: 10_000,
-        }),
-      ),
-    );
-    const durationMs = Math.max(1, Math.round(performance.now() - waveStart));
-
-    const orderIds = [...new Set(results.map((r) => r.payload?.data?.id).filter(Boolean))];
-    const httpStatuses = results.reduce((acc, r) => {
-      acc[r.status] = (acc[r.status] || 0) + 1;
-      return acc;
-    }, {});
-    const inv = await gatewayJson(`/api/v1/stock/products/${productId}`, { headers: auth.authHeaders });
-    const d = inv.payload?.data;
-    const passed = orderIds.length === 1 && d?.sold === 1;
-
-    return sendJson(res, 200, {
-      success: true,
-      data: {
-        mode: "duplicate-storm",
-        productId,
-        durationMs,
-        requestsSent: 20,
-        uniqueOrderIds: orderIds,
-        httpStatuses,
-        soldUnits: d?.sold ?? 0,
-        finalInventory: d ? { initial: d.initial, available: d.available, reserved: d.reserved, sold: d.sold } : null,
-        idempotencyCheck: passed ? "PASS" : "FAIL",
-      },
-    });
-  } finally {
-    simulationRunning = false;
   }
+  const result = await gatewayJson("/api/v1/orders/admin/reset", {
+    method: "POST",
+    headers: auth.authHeaders,
+    timeoutMs: 15_000,
+  });
+  if (!result.ok) {
+    return sendJson(res, result.status, { success: false, message: result.payload?.message || "Reset failed" });
+  }
+  activeSim = null;
+  return sendJson(res, 200, { success: true, data: result.payload?.data, message: "All cluster data reset to 0" });
 }
 
 async function proxyApi(req, res) {
@@ -499,12 +632,11 @@ const server = http.createServer(async (req, res) => {
   const cleanUrl = (req.url || "/").split("?")[0];
   if (cleanUrl === "/health/live") return sendJson(res, 200, { status: "ok" });
   if (cleanUrl === "/dashboard/telemetry") return handleTelemetry(req, res);
-  if (cleanUrl === "/dashboard/simulate/flash-sale" && req.method === "POST") {
-    return handleSimulateFlashSale(req, res);
-  }
-  if (cleanUrl === "/dashboard/simulate/duplicate-storm" && req.method === "POST") {
-    return handleSimulateDuplicates(req, res);
-  }
+  if (cleanUrl === "/dashboard/simulate/flash-sale" && req.method === "POST") return handleSimulateFlashSale(req, res);
+  if (cleanUrl === "/dashboard/simulate/status" && req.method === "GET") return handleSimulateStatus(req, res);
+  if (cleanUrl === "/dashboard/simulate/stop" && req.method === "POST") return handleSimulateStop(req, res);
+  if (cleanUrl === "/dashboard/simulate/duplicate-storm" && req.method === "POST") return handleSimulateDuplicates(req, res);
+  if (cleanUrl === "/dashboard/reset" && req.method === "POST") return handleResetAll(req, res);
   if (cleanUrl.startsWith("/api/")) return proxyApi(req, res);
   return serveStatic(req, res);
 });
@@ -515,6 +647,9 @@ server.listen(PORT, () => {
 
 function shutdown(signal) {
   console.log(`${signal} received; stopping dashboard`);
+  if (activeChild) {
+    try { activeChild.kill("SIGTERM"); } catch {}
+  }
   server.close(() => process.exit(0));
   setTimeout(() => process.exit(1), 5000).unref();
 }

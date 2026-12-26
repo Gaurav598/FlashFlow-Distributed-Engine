@@ -16,6 +16,7 @@ Branch: `feat/reservation-saga-upgrade`
 | **Baseline Sync Saga** | `sync`, 1× `api-gateway` | 43,963 | 50,000 | 2m 00s | **362.4 req/s** | 514 ms / 655.55 ms / 3.43 s | 0.78% | **0** | 43,963 |
 | **Fast-Path (Windows Host k6)** | `fast`, Nginx + 6× `api-gateway` (via WSL2 proxy) | 61,053 | 25,000 | 20.0 s | **2,804.1 req/s** | 42.61 ms / 90.68 ms / 716 ms | **0.00%** | **0** | 25,000 / 25,000 |
 | **Fast-Path 200k (In-Docker k6)** | `fast`, Nginx + 6× `api-gateway` | 200,043 | 25,000 | 13.7 s | **13,514.6 req/s** | 10.82 ms / 28.01 ms / 113.7 ms | **0.00%** | **0** | 25,000 / 25,000 |
+| **Dashboard 300k · 40k Unique Users** | `fast`, bundled `k6` in Dashboard → Nginx + 6× `api-gateway` | **300,000** (40k unique JWTs) | **36,000** | **26.8 s** | **11,541.1 req/s** | **15.64 ms / 28.63 ms / 322.8 ms** | **0.00%** | **0** | **36,000 / 36,000** |
 | **Fast-Path 600k Showcase (In-Docker k6)** | `fast`, Nginx + 6× `api-gateway` + `bulkWrite` | **600,043** | **50,000** | **37.9 s** | **15,377.2 req/s** | **10.24 ms / 24.42 ms / 130.5 ms** | **0.00%** | **0** | **50,000 / 50,000** |
 
 ## Official 600,000-Request Fast-Path Showcase

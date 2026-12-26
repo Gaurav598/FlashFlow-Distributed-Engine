@@ -139,6 +139,66 @@ code {
 }
 .sim-controls select:focus { border-color: var(--cyan); }
 
+/* Danger Reset Button */
+.btn-danger-ghost {
+  background: rgba(244, 63, 94, 0.1);
+  border: 1px solid rgba(251, 113, 133, 0.35);
+  color: #fda4af;
+}
+.btn-danger-ghost:hover:not(:disabled) {
+  background: rgba(244, 63, 94, 0.22);
+  border-color: rgba(251, 113, 133, 0.65);
+  color: #fff;
+}
+
+.compact-bar { padding: 14px 18px; }
+.kpi-4 { grid-template-columns: repeat(4, 1fr); }
+@media (max-width: 900px) { .kpi-4 { grid-template-columns: repeat(2, 1fr); } }
+
+.preset-hot {
+  border-color: rgba(56, 189, 248, 0.55);
+  background: linear-gradient(135deg, rgba(14, 165, 233, 0.18), rgba(16, 185, 129, 0.18));
+  color: #fff;
+  font-weight: 600;
+}
+
+/* Live Race Monitor */
+.monitor-card { display: flex; flex-direction: column; gap: 12px; }
+.rps-hero {
+  display: flex; align-items: center; justify-content: space-between; gap: 14px; flex-wrap: wrap;
+  padding: 16px 18px; border-radius: 14px;
+  background: linear-gradient(135deg, rgba(14, 165, 233, 0.12), rgba(16, 185, 129, 0.08));
+  border: 1px solid rgba(56, 189, 248, 0.24);
+}
+.rps-eyebrow { font-size: 0.7rem; text-transform: uppercase; letter-spacing: 0.1em; color: var(--cyan); font-weight: 700; }
+.rps-number-row { display: flex; align-items: baseline; gap: 8px; }
+.rps-big {
+  font-size: 2.6rem; font-weight: 800; letter-spacing: -0.03em; line-height: 1.05;
+  background: linear-gradient(90deg, #38bdf8, #34d399);
+  -webkit-background-clip: text; background-clip: text; color: transparent;
+}
+.rps-unit { font-size: 0.85rem; color: var(--text-soft); font-weight: 600; }
+.rps-meta { display: flex; flex-direction: column; gap: 3px; font-size: 0.78rem; text-align: right; }
+
+.meter-block { display: flex; flex-direction: column; gap: 6px; }
+.meter-head { display: flex; justify-content: space-between; font-size: 0.76rem; color: var(--text-soft); font-weight: 500; }
+
+/* Advanced Collapsible Drawer */
+.advanced-drawer { padding: 0; overflow: hidden; }
+.drawer-summary {
+  list-style: none; cursor: pointer; padding: 16px 20px;
+  display: flex; align-items: center; justify-content: space-between; gap: 12px;
+}
+.drawer-summary::-webkit-details-marker { display: none; }
+.drawer-summary h2 { font-size: 0.95rem; font-weight: 700; }
+.drawer-body { padding: 0 20px 20px; border-top: 1px solid var(--border); padding-top: 16px; }
+.sub-panel {
+  background: rgba(7, 11, 24, 0.55); border: 1px solid var(--border);
+  border-radius: 12px; padding: 16px;
+}
+.sub-panel h3 { font-size: 0.86rem; font-weight: 700; color: var(--text-soft); }
+.divider { border: none; border-top: 1px solid var(--border); margin: 14px 0; }
+
 .status-pill {
   display: inline-flex; align-items: center; gap: 7px;
   padding: 5px 11px; border-radius: 999px; font-size: 0.76rem; font-weight: 600;

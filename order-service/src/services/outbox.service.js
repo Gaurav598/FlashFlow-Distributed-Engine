@@ -535,3 +535,38 @@ export async function getStreamSnapshot(limit = 25) {
     recentEvents,
   };
 }
+
+export async function resetClusterData() {
+  const [prevOrders, prevOutbox] = await Promise.all([
+    Order.estimatedDocumentCount().catch(() => 0),
+    OutboxEvent.estimatedDocumentCount().catch(() => 0),
+  ]);
+
+  await Promise.all([
+    Order.collection.drop().catch(() => {}),
+    OutboxEvent.collection.drop().catch(() => {}),
+  ]);
+  await Promise.all([
+    Order.createIndexes(),
+    OutboxEvent.createIndexes(),
+  ]);
+
+  let redisKeysDeleted = 0;
+  if (redis && redis.status === "ready") {
+    const savedMode = await redis.get("ff:config:engine_mode").catch(() => null);
+    redisKeysDeleted = await redis.dbsize().catch(() => 0);
+    await redis.flushdb("ASYNC");
+    if (savedMode === "fast" || savedMode === "sync") {
+      await redis.set("ff:config:engine_mode", savedMode).catch(() => {});
+    }
+    groupInitialized = false;
+    fastGroupInitialized = false;
+  }
+
+  return {
+    ordersDeleted: prevOrders,
+    outboxDeleted: prevOutbox,
+    redisKeysDeleted,
+    resetAt: new Date().toISOString(),
+  };
+}

@@ -2,7 +2,7 @@ import { ApiError } from "../utils/api-error.js";
 import { config } from "../config/config.js";
 import jwt from "jsonwebtoken";
 
-const JWT_CACHE_MAX = 4096;
+const JWT_CACHE_MAX = 65536;
 const verifiedTokenCache = new Map();
 
 function extractBearerToken(headerValue) {

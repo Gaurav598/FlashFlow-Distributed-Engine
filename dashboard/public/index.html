@@ -9,7 +9,7 @@
   <link rel="apple-touch-icon" href="/favicon.svg" />
   <link rel="preconnect" href="https://fonts.googleapis.com" />
   <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
-  <link href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700;800&family=JetBrains+Mono:wght@400;500;600&display=swap" rel="stylesheet" />
+  <link href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700;800&family=JetBrains+Mono:wght@400;500;600;700&display=swap" rel="stylesheet" />
   <link rel="stylesheet" href="/style.css" />
 </head>
 <body>
@@ -32,7 +32,7 @@
       </div>
       <div>
         <h1>FlashFlow</h1>
-        <p class="subtitle">Distributed Reservation Saga &amp; Telemetry Control Plane</p>
+        <p class="subtitle">High-Throughput Distributed Flash-Sale Engine</p>
       </div>
     </div>
     <div class="top-actions">
@@ -45,16 +45,19 @@
       <a id="jaegerLink" class="nav-pill hidden" href="http://localhost:16686" target="_blank" rel="noreferrer">
         <span class="pill-dot dot-purple"></span>Jaeger <code>:16686</code>
       </a>
+      <button id="resetAllBtn" class="btn btn-danger-ghost btn-sm hidden" type="button" title="Reset all MongoDB orders, Redis keys &amp; counters to 0">
+        Reset 0
+      </button>
       <span id="livePulse" class="status-pill status-locked">
         <span class="pulse-dot"></span>
         <span id="authStatus">Locked</span>
       </span>
-      <button id="signOutBtn" class="btn btn-ghost hidden" type="button">Sign Out</button>
+      <button id="signOutBtn" class="btn btn-ghost btn-sm hidden" type="button">Sign Out</button>
     </div>
   </header>
 
   <main class="container">
-    <!-- Auth Gate: Centered flagship login view -->
+    <!-- Auth Gate -->
     <section id="loginPanel" class="auth-stage">
       <div class="auth-hero-mark">
         <div class="halo-ring"></div>
@@ -66,7 +69,7 @@
         <div class="login-head">
           <span class="eyebrow">Control Plane Access</span>
           <h2>Sign in to FlashFlow</h2>
-          <p class="muted">Authenticate with your bootstrap administrator credentials from <code>.env</code> to unlock live cluster telemetry, inventory controls, and server-side load simulations.</p>
+          <p class="muted">Authenticate with your administrator credentials from <code>.env</code> to launch high-throughput flash sales and inspect live telemetry.</p>
         </div>
 
         <form id="loginForm" class="login-form" autocomplete="on">
@@ -84,7 +87,7 @@
               <svg class="input-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8"><rect x="4" y="11" width="16" height="10" rx="2"/><path d="M8 11V7a4 4 0 0 1 8 0v4"/></svg>
               <input id="adminPassword" name="password" type="password" placeholder="Enter admin password" autocomplete="current-password" required />
               <button id="togglePwdBtn" class="eye-btn" type="button" aria-label="Toggle password visibility">
-                <svg id="eyeIcon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8"><path d="M2 12s3.5-7 10-7 10 7 10 7-3.5 7-10 7S2 12 2 12Z"/><circle cx="12" cy="12" r="3"/></svg>
+                <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8"><path d="M2 12s3.5-7 10-7 10 7 10 7-3.5 7-10 7S2 12 2 12Z"/><circle cx="12" cy="12" r="3"/></svg>
               </button>
             </div>
           </div>
@@ -100,296 +103,279 @@
       </div>
 
       <div class="feature-pills">
-        <span class="feature-pill">Atomic Redis Lua</span>
-        <span class="feature-pill">Recoverable Saga</span>
-        <span class="feature-pill">Outbox &amp; Streams</span>
-        <span class="feature-pill">Prometheus &amp; Traces</span>
+        <span class="feature-pill">15k+ RPS Fast-Path</span>
+        <span class="feature-pill">Zero-Oversell Lua</span>
+        <span class="feature-pill">Nginx 6x Cluster</span>
+        <span class="feature-pill">Jaeger &amp; Prometheus</span>
       </div>
     </section>
 
     <!-- Protected Workspace -->
     <div id="workspace" class="workspace hidden">
-      <!-- Cluster Health + Dual-Mode Engine Strip -->
-      <section class="glass-card health-card animate-in" style="--delay: 0ms">
-        <div class="card-head">
+      <!-- Compact Health + Engine Mode Bar -->
+      <section class="glass-card compact-bar animate-in" style="--delay: 0ms">
+        <div class="card-head" style="margin-bottom: 10px;">
           <div class="head-title">
             <span class="section-icon icon-green">
               <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M22 12h-4l-3 9L9 3l-3 9H2"/></svg>
             </span>
-            <h2>Cluster Health &amp; Circuit Breakers</h2>
+            <h2>Cluster Status</h2>
           </div>
           <div class="engine-bar">
-            <span class="muted">Engine Mode:</span>
+            <span class="muted">Engine:</span>
             <div class="mode-switch" role="group" aria-label="Order Engine Mode">
-              <button id="modeSyncBtn" class="mode-btn active" type="button" data-mode="sync">Sync Saga</button>
-              <button id="modeFastBtn" class="mode-btn" type="button" data-mode="fast">⚡ Async Fast-Path</button>
+              <button id="modeSyncBtn" class="mode-btn" type="button" data-mode="sync">Sync Saga</button>
+              <button id="modeFastBtn" class="mode-btn active" type="button" data-mode="fast">⚡ Async Fast-Path</button>
             </div>
-            <span id="lastRefresh" class="muted mono">Syncing...</span>
+            <span id="lastRefresh" class="muted mono">Syncing…</span>
           </div>
         </div>
         <div id="healthGrid" class="health-grid"></div>
       </section>
 
-      <!-- KPI Strip -->
-      <section class="kpi-grid animate-in" style="--delay: 60ms">
+      <!-- Clean 4-Card KPI Strip -->
+      <section class="kpi-grid kpi-4 animate-in" style="--delay: 50ms">
         <div class="kpi-card kpi-green">
           <div class="kpi-top">
             <span class="kpi-label">Orders Confirmed</span>
-            <span class="kpi-tag">DB</span>
+            <span class="kpi-tag">MONGODB</span>
           </div>
           <strong id="kpiConfirmed" class="kpi-value mono">0</strong>
-          <span class="kpi-sub">Durable Saga commits</span>
-        </div>
-        <div class="kpi-card kpi-amber">
-          <div class="kpi-top">
-            <span class="kpi-label">Rejected / Sold Out</span>
-            <span class="kpi-tag">DB</span>
-          </div>
-          <strong id="kpiRejected" class="kpi-value mono">0</strong>
-          <span class="kpi-sub">Zero-oversell blocks</span>
+          <span class="kpi-sub">Durable confirmed orders</span>
         </div>
         <div class="kpi-card kpi-cyan">
           <div class="kpi-top">
-            <span class="kpi-label">Payments Captured</span>
-            <span class="kpi-tag">DB</span>
+            <span class="kpi-label">Payments Synced</span>
+            <span class="kpi-tag">MONGODB</span>
           </div>
           <strong id="kpiPayments" class="kpi-value mono">0</strong>
-          <span class="kpi-sub">Async stream worker</span>
+          <span class="kpi-sub">Matches confirmed 1:1</span>
+        </div>
+        <div class="kpi-card kpi-amber">
+          <div class="kpi-top">
+            <span class="kpi-label">Sold Out Blocked</span>
+            <span class="kpi-tag">ZERO OVERSELL</span>
+          </div>
+          <strong id="kpiRejected" class="kpi-value mono">0</strong>
+          <span class="kpi-sub">Clean 409 rejections</span>
         </div>
         <div class="kpi-card kpi-rose">
           <div class="kpi-top">
-            <span class="kpi-label">Payments Pending</span>
-            <span class="kpi-tag">SYNC</span>
+            <span class="kpi-label">Pending / Stranded</span>
+            <span class="kpi-tag">TARGET: 0</span>
           </div>
           <strong id="kpiPaymentsPending" class="kpi-value mono">0</strong>
-          <span class="kpi-sub">Target: 0 stranded</span>
-        </div>
-        <div class="kpi-card kpi-purple">
-          <div class="kpi-top">
-            <span class="kpi-label">Outbox Published</span>
-            <span class="kpi-tag">DB</span>
-          </div>
-          <strong id="kpiOutbox" class="kpi-value mono">0</strong>
-          <span class="kpi-sub">Relayed to Redis Streams</span>
-        </div>
-        <div class="kpi-card kpi-slate">
-          <div class="kpi-top">
-            <span class="kpi-label">Rate Limited (429)</span>
-            <span id="admissionBadge" class="kpi-tag">OFF</span>
-          </div>
-          <strong id="kpiRateLimited" class="kpi-value mono">0</strong>
-          <span class="kpi-sub">Admission gate status</span>
+          <span class="kpi-sub">Background worker queue</span>
         </div>
       </section>
 
-      <!-- Row 1: Inventory + Simulator -->
-      <div class="two-col animate-in" style="--delay: 120ms">
-        <section class="glass-card">
-          <div class="card-head">
-            <div class="head-title">
-              <span class="section-icon icon-cyan">
-                <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="m7.5 4.27 9 5.15M21 8a2 2 0 0 0-1-1.73l-7-4a2 2 0 0 0-2 0l-7 4A2 2 0 0 0 3 8v8a2 2 0 0 0 1 1.73l7 4a2 2 0 0 0 2 0l7-4A2 2 0 0 0 21 16Z"/><path d="m3.3 7 8.7 5 8.7-5M12 22V12"/></svg>
-              </span>
-              <h2>Live Inventory Counter</h2>
-            </div>
-            <span id="invariantBadge" class="status-pill status-locked">Waiting</span>
-          </div>
-
-          <div class="inline-form mb">
-            <input id="productIdInput" type="text" value="phone-1" placeholder="Product ID (e.g. phone-1)" class="mono" />
-            <button id="loadProductBtn" class="btn btn-secondary" type="button">Inspect</button>
-          </div>
-
-          <div class="inv-grid">
-            <div class="metric-tile"><span>Initial</span><strong id="invInitial" class="mono">—</strong></div>
-            <div class="metric-tile tile-green"><span>Available</span><strong id="invAvailable" class="mono">—</strong></div>
-            <div class="metric-tile tile-amber"><span>Reserved</span><strong id="invReserved" class="mono">—</strong></div>
-            <div class="metric-tile tile-cyan"><span>Sold</span><strong id="invSold" class="mono">—</strong></div>
-          </div>
-
-          <div class="bar-legend">
-            <span><i class="swatch sw-sold"></i>Sold</span>
-            <span><i class="swatch sw-res"></i>Reserved</span>
-            <span><i class="swatch sw-avail"></i>Available</span>
-          </div>
-          <div class="progress-bar">
-            <div id="barSold" class="bar bar-sold" style="width:0%"></div>
-            <div id="barReserved" class="bar bar-reserved" style="width:0%"></div>
-            <div id="barAvailable" class="bar bar-available" style="width:0%"></div>
-          </div>
-
-          <div class="preset-row mt-sm">
-            <span class="preset-label">Quick qty:</span>
-            <button type="button" class="preset-chip" data-qty="10">10</button>
-            <button type="button" class="preset-chip" data-qty="50">50</button>
-            <button type="button" class="preset-chip" data-qty="100">100</button>
-            <button type="button" class="preset-chip" data-qty="1000">1,000</button>
-          </div>
-
-          <form id="initStockForm" class="inline-form mt-sm">
-            <input id="initQtyInput" type="number" min="0" value="50" placeholder="Total quantity" class="mono" required />
-            <button id="initStockBtn" type="submit" class="btn btn-primary">Update Stock</button>
-          </form>
-          <div id="invMsg" class="status-msg"></div>
-        </section>
-
-        <!-- Server-Side Flash Sale Simulator -->
+      <!-- Main Hero Split: Simple Launcher + Live Race Monitor -->
+      <div class="two-col animate-in" style="--delay: 100ms">
+        <!-- Left: Flash Sale Launcher -->
         <section class="glass-card">
           <div class="card-head">
             <div class="head-title">
               <span class="section-icon icon-amber">
                 <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M13 2 3 14h9l-1 8 10-12h-9l1-8z"/></svg>
               </span>
-              <h2>Flash Sale Simulator</h2>
+              <h2>Flash Sale Launcher</h2>
             </div>
-            <span class="status-pill status-cyan">Server-Side Engine</span>
+            <span class="status-pill status-cyan">Native k6 Engine</span>
           </div>
-          <p class="muted mb">Executes inside Node.js directly on the Docker network so Chrome never hangs. Inputs are validated strictly (no silent clamping).</p>
+          <p class="muted mb">Pick a preset or enter your numbers and click Launch. Runs real multi-core <code>k6</code> directly inside Docker against Nginx + 6× gateways.</p>
 
           <div class="preset-row mb">
             <span class="preset-label">Presets:</span>
-            <button type="button" class="preset-chip sim-preset" data-b="60" data-s="10" data-u="10" data-d="0" data-m="sync">Sync 60 vs 10</button>
-            <button type="button" class="preset-chip sim-preset" data-b="500" data-s="50" data-u="20" data-d="0" data-m="sync">Sync 500 vs 50</button>
-            <button type="button" class="preset-chip sim-preset" data-b="5000" data-s="1000" data-u="20" data-d="0" data-m="fast">⚡ Fast 5k vs 1k</button>
-            <button type="button" class="preset-chip sim-preset" data-b="1000" data-s="10000" data-u="20" data-d="10" data-m="fast">⚡ Fast Timed 10s</button>
+            <button type="button" class="preset-chip sim-preset" data-b="1000" data-s="100" data-u="500" data-d="0" data-m="fast">1k · 100 stock</button>
+            <button type="button" class="preset-chip sim-preset" data-b="50000" data-s="5000" data-u="10000" data-d="0" data-m="fast">50k · 10k users</button>
+            <button type="button" class="preset-chip preset-hot sim-preset" data-b="300000" data-s="36000" data-u="40000" data-d="0" data-m="fast">🔥 300k · 40k users · 36k stock</button>
+            <button type="button" class="preset-chip sim-preset" data-b="600000" data-s="50000" data-u="40000" data-d="0" data-m="fast">⚡ 600k Stress</button>
           </div>
 
           <div class="sim-controls" style="grid-template-columns: repeat(2, 1fr);">
-            <label>Buyers (Sync ≤5k, Fast ≤25k)<input id="simBuyers" type="number" min="5" max="25000" value="60" class="mono" /></label>
-            <label>Stock (1–100,000)<input id="simStock" type="number" min="1" max="100000" value="10" class="mono" /></label>
-            <label>User Pool (1–50)<input id="simUsers" type="number" min="1" max="50" value="10" class="mono" /></label>
-            <label>Duration Sec (0 = off, 5–120)<input id="simDuration" type="number" min="0" max="120" value="0" class="mono" /></label>
-            <label style="grid-column: span 2;">Execution Engine
+            <label>Total Requests (10–1,000,000)
+              <input id="simBuyers" type="number" min="10" max="1000000" value="300000" class="mono" />
+            </label>
+            <label>Stock Available (1–500,000)
+              <input id="simStock" type="number" min="1" max="500000" value="36000" class="mono" />
+            </label>
+            <label>Unique Users (1–100,000)
+              <input id="simUsers" type="number" min="1" max="100000" value="40000" class="mono" />
+            </label>
+            <label>Timed Mode Sec (0 = fixed requests)
+              <input id="simDuration" type="number" min="0" max="120" value="0" class="mono" />
+            </label>
+            <label style="grid-column: span 2;">Execution Mode
               <select id="simEngineMode" class="mono">
-                <option value="">Cluster Default (uses toggle above)</option>
-                <option value="sync">Sync Saga (strict immediate MongoDB commit)</option>
-                <option value="fast">Async Fast-Path (Redis Lua + bulkWrite persister)</option>
+                <option value="fast" selected>⚡ Async Fast-Path (10,000–15,000+ RPS · Redis Lua + bulkWrite)</option>
+                <option value="sync">Sync Saga (Strict immediate MongoDB commit)</option>
               </select>
             </label>
           </div>
+
           <div id="simError" class="error-banner mt-sm hidden" role="alert"></div>
 
           <div class="btn-row mt">
-            <button id="runSimBtn" class="btn btn-primary btn-shimmer" type="button">Launch Flash Sale</button>
+            <button id="runSimBtn" class="btn btn-primary btn-lg btn-shimmer" type="button">⚡ Launch Flash Sale</button>
+            <button id="stopSimBtn" class="btn btn-danger-ghost hidden" type="button">Stop Run</button>
             <button id="runDupBtn" class="btn btn-secondary" type="button">Duplicate Storm (20x)</button>
           </div>
+        </section>
 
-          <!-- Smooth running indicator -->
-          <div id="simRunningBar" class="sim-running hidden">
-            <span class="spinner"></span>
-            <span id="simRunningText" class="mono">Running wave server-side...</span>
-            <span id="simTimer" class="mono muted">0.0s</span>
+        <!-- Right: Live Race Monitor (replaces manual Inventory Calculator) -->
+        <section class="glass-card monitor-card">
+          <div class="card-head">
+            <div class="head-title">
+              <span class="section-icon icon-cyan">
+                <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><polyline points="22 12 18 12 15 21 9 3 6 12 2 12"/></svg>
+              </span>
+              <h2>Live Race Monitor</h2>
+            </div>
+            <span id="raceBadge" class="status-pill status-locked mono">READY</span>
           </div>
 
-          <!-- Visual Result Board -->
-          <div id="simResultBoard" class="sim-result hidden"></div>
+          <!-- Hero RPS Display -->
+          <div class="rps-hero">
+            <div class="rps-main">
+              <span class="rps-eyebrow">Throughput</span>
+              <div class="rps-number-row">
+                <strong id="raceRps" class="rps-big mono">0</strong>
+                <span class="rps-unit">req / sec</span>
+              </div>
+            </div>
+            <div class="rps-meta mono">
+              <div><span class="muted">SKU:</span> <strong id="raceSku">—</strong></div>
+              <div><span class="muted">Elapsed:</span> <strong id="raceElapsed">0.0s</strong></div>
+              <div><span class="muted">Phase:</span> <strong id="racePhase">Idle</strong></div>
+            </div>
+          </div>
 
-          <details class="raw-json-wrap">
-            <summary>Inspect raw JSON payload</summary>
-            <pre id="simOutput" class="console-box mono">Ready. Launch a simulation to inspect live metrics.</pre>
+          <!-- Progress + Live Stock Drain Bars -->
+          <div class="meter-block">
+            <div class="meter-head">
+              <span>Requests Processed</span>
+              <span id="raceReqText" class="mono">0 / 0</span>
+            </div>
+            <div class="progress-bar">
+              <div id="raceReqBar" class="bar bar-sold" style="width: 0%"></div>
+            </div>
+          </div>
+
+          <div class="meter-block">
+            <div class="meter-head">
+              <span>Live Stock Drain (Redis Atomic)</span>
+              <span id="raceStockText" class="mono">0 sold / 0 available</span>
+            </div>
+            <div class="progress-bar">
+              <div id="raceSoldBar" class="bar bar-sold" style="width: 0%"></div>
+              <div id="raceAvailBar" class="bar bar-available" style="width: 0%"></div>
+            </div>
+          </div>
+
+          <!-- Compact Outcome Grid -->
+          <div class="sim-stats-grid mt-sm">
+            <div class="sim-stat"><span>Confirmed</span><strong id="stConfirmed" class="mono" style="color:var(--green-bright)">0</strong></div>
+            <div class="sim-stat"><span>Sold Out</span><strong id="stRejected" class="mono" style="color:var(--amber)">0</strong></div>
+            <div class="sim-stat"><span>Errors</span><strong id="stErrors" class="mono">0</strong></div>
+            <div class="sim-stat"><span>Unique Users</span><strong id="stUsers" class="mono" style="color:var(--cyan)">0</strong></div>
+            <div class="sim-stat"><span>Avg</span><strong id="stAvg" class="mono">—</strong></div>
+            <div class="sim-stat"><span>p50</span><strong id="stP50" class="mono">—</strong></div>
+            <div class="sim-stat"><span>p95</span><strong id="stP95" class="mono">—</strong></div>
+            <div class="sim-stat"><span>Duration</span><strong id="stDur" class="mono">—</strong></div>
+          </div>
+
+          <details class="raw-json-wrap mt-sm">
+            <summary>Inspect raw JSON report</summary>
+            <pre id="simOutput" class="console-box mono">Ready. Click "Launch Flash Sale" to watch 10,000+ RPS live.</pre>
           </details>
         </section>
       </div>
 
-      <!-- Row 2: Reconciliation + Live Streams -->
-      <div class="two-col animate-in" style="--delay: 180ms">
-        <section class="glass-card">
-          <div class="card-head">
-            <div class="head-title">
-              <span class="section-icon icon-purple">
-                <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M21 12a9 9 0 1 1-2.64-6.36"/><path d="M21 3v6h-6"/></svg>
-              </span>
-              <h2>Durable Totals &amp; Reconciliation</h2>
-            </div>
-            <button id="refreshReconBtn" class="btn btn-ghost btn-sm" type="button">Refresh</button>
-          </div>
-          <p class="muted mb">Cross-checks durable MongoDB confirmed totals against Redis. Rebuild a missing inventory key safely if Redis data is lost.</p>
-
-          <div class="inv-grid">
-            <div class="metric-tile"><span>Mongo Qty</span><strong id="reconSold" class="mono">—</strong></div>
-            <div class="metric-tile"><span>Outbox Queue</span><strong id="reconOutboxPending" class="mono">—</strong></div>
-            <div class="metric-tile"><span>Fast Stream</span><strong id="reconFastStreamLen" class="mono">—</strong></div>
-            <div class="metric-tile"><span>Pay Stream</span><strong id="reconPayStreamLen" class="mono">—</strong></div>
-          </div>
-
-          <p id="legacyNote" class="legacy-banner mt-sm hidden"></p>
-
-          <form id="reconcileForm" class="inline-form mt">
-            <input id="reconcileTotalInput" type="number" min="0" value="50" placeholder="Original total quantity" class="mono" required />
-            <button id="reconcileBtn" type="submit" class="btn btn-secondary">Reconcile Missing Key</button>
-          </form>
-          <div id="reconMsg" class="status-msg"></div>
-        </section>
-
-        <section class="glass-card">
-          <div class="card-head">
-            <div class="head-title">
-              <span class="section-icon icon-emerald">
-                <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M4 17l6-6-6-6"/><path d="M12 19h8"/></svg>
-              </span>
-              <h2>Live Event Stream</h2>
-            </div>
-            <span id="streamKeyBadge" class="status-pill status-ok mono">ff:events:orders + payments</span>
-          </div>
-          <div class="table-wrap">
-            <table>
-              <thead>
-                <tr>
-                  <th>Event Type</th>
-                  <th>Order ID</th>
-                  <th>Trace ID</th>
-                  <th>Time</th>
-                </tr>
-              </thead>
-              <tbody id="eventsBody">
-                <tr><td colspan="4" class="muted">No events loaded yet.</td></tr>
-              </tbody>
-            </table>
-          </div>
-        </section>
-      </div>
-
-      <!-- Row 3: Flash Sale Scheduler & Virtual Waiting Room -->
-      <section class="glass-card animate-in" style="--delay: 240ms">
-        <div class="card-head">
+      <!-- Collapsed Advanced Tools Drawer (keeps UI clean & uncluttered) -->
+      <details class="glass-card advanced-drawer animate-in" style="--delay: 150ms">
+        <summary class="drawer-summary">
           <div class="head-title">
-            <span class="section-icon icon-cyan">
-              <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><circle cx="12" cy="12" r="10"/><polyline points="12 6 12 12 16 14"/></svg>
+            <span class="section-icon icon-purple">
+              <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><circle cx="12" cy="12" r="3"/><path d="M19.4 15a1.65 1.65 0 0 0 .33 1.82l.06.06a2 2 0 1 1-2.83 2.83l-.06-.06a1.65 1.65 0 0 0-1.82-.33 1.65 1.65 0 0 0-1 1.51V21a2 2 0 1 1-4 0v-.09A1.65 1.65 0 0 0 9 19.4a1.65 1.65 0 0 0-1.82.33l-.06.06a2 2 0 1 1-2.83-2.83l.06-.06a1.65 1.65 0 0 0 .33-1.82 1.65 1.65 0 0 0-1.51-1H3a2 2 0 1 1 0-4h.09A1.65 1.65 0 0 0 4.6 9a1.65 1.65 0 0 0-.33-1.82l-.06-.06a2 2 0 1 1 2.83-2.83l.06.06a1.65 1.65 0 0 0 1.82.33H9a1.65 1.65 0 0 0 1-1.51V3a2 2 0 1 1 4 0v.09a1.65 1.65 0 0 0 1 1.51 1.65 1.65 0 0 0 1.82-.33l.06-.06a2 2 0 1 1 2.83 2.83l-.06.06a1.65 1.65 0 0 0-.33 1.82V9a1.65 1.65 0 0 0 1.51 1H21a2 2 0 1 1 0 4h-.09a1.65 1.65 0 0 0-1.51 1z"/></svg>
             </span>
-            <h2>Flash Sale Scheduler &amp; Virtual Waiting Room</h2>
+            <div>
+              <h2>Advanced Admin Tools</h2>
+              <p class="muted">Sale Scheduler, Virtual Waiting Room, Redis Reconciliation &amp; Live Event Stream</p>
+            </div>
           </div>
-          <span id="salePhaseBadge" class="status-pill status-ok mono">LIVE · No Limits</span>
-        </div>
-        <div class="two-col">
-          <form id="saleRulesForm" class="rules-form">
-            <p class="muted mb">Configure sale window, per-user purchase cap, and FIFO waiting-room gate for <code id="rulesProductLabel">phone-1</code> (enforced atomically in both Sync &amp; Fast paths).</p>
-            <div class="sim-controls" style="grid-template-columns: repeat(3, 1fr);">
-              <label>Max Per User (0 = off)<input id="ruleMaxPerUser" type="number" min="0" max="1000" value="0" class="mono" /></label>
-              <label>Starts In Sec (0 = now)<input id="ruleStartsIn" type="number" min="0" max="86400" value="0" class="mono" /></label>
-              <label>Ends In Sec (0 = never)<input id="ruleEndsIn" type="number" min="0" max="86400" value="0" class="mono" /></label>
-            </div>
-            <label class="check-row mt-sm">
-              <input id="ruleQueueRequired" type="checkbox" />
-              <span>Require Virtual Waiting Room Pass (Ticketmaster-style FIFO gate)</span>
-            </label>
-            <div class="btn-row mt-sm">
-              <button type="submit" class="btn btn-primary btn-sm">Apply Sale Rules</button>
-              <button id="clearRulesBtn" type="button" class="btn btn-ghost btn-sm">Reset Rules</button>
-            </div>
-            <div id="rulesMsg" class="status-msg"></div>
-          </form>
+          <span class="status-pill status-cyan">Expand</span>
+        </summary>
 
-          <div class="queue-panel">
-            <p class="muted mb">Admit queued buyers in FIFO order with a temporary checkout pass for <code id="queueProductLabel">phone-1</code>.</p>
-            <div class="inline-form">
-              <input id="admitCountInput" type="number" min="1" max="10000" value="50" placeholder="Buyers to admit" class="mono" />
-              <input id="admitTtlInput" type="number" min="10" max="3600" value="120" placeholder="Pass TTL (sec)" class="mono" />
-              <button id="admitQueueBtn" type="button" class="btn btn-secondary btn-sm">Admit Next Batch</button>
+        <div class="drawer-body">
+          <div class="two-col">
+            <!-- Sale Rules + Waiting Room -->
+            <div class="sub-panel">
+              <div class="card-head">
+                <h3>Sale Rules &amp; Waiting Room</h3>
+                <span id="salePhaseBadge" class="status-pill status-ok mono">LIVE</span>
+              </div>
+              <div class="inline-form mb">
+                <input id="productIdInput" type="text" value="phone-1" placeholder="Product ID" class="mono" />
+                <button id="loadProductBtn" class="btn btn-secondary btn-sm" type="button">Inspect</button>
+              </div>
+              <form id="saleRulesForm">
+                <div class="sim-controls" style="grid-template-columns: repeat(3, 1fr);">
+                  <label>Max/User<input id="ruleMaxPerUser" type="number" min="0" max="1000" value="0" class="mono" /></label>
+                  <label>Starts In (s)<input id="ruleStartsIn" type="number" min="0" max="86400" value="0" class="mono" /></label>
+                  <label>Ends In (s)<input id="ruleEndsIn" type="number" min="0" max="86400" value="0" class="mono" /></label>
+                </div>
+                <label class="check-row mt-sm">
+                  <input id="ruleQueueRequired" type="checkbox" />
+                  <span>Require Virtual Waiting Room Pass (FIFO)</span>
+                </label>
+                <div class="btn-row mt-sm">
+                  <button type="submit" class="btn btn-primary btn-sm">Apply Rules</button>
+                  <button id="clearRulesBtn" type="button" class="btn btn-ghost btn-sm">Clear</button>
+                  <button id="admitQueueBtn" type="button" class="btn btn-secondary btn-sm">Admit Next 50</button>
+                </div>
+                <div id="rulesMsg" class="status-msg"></div>
+              </form>
+
+              <hr class="divider" />
+              <h3 class="mb">Redis Reconciliation (MongoDB Source of Truth)</h3>
+              <div class="inv-grid mb">
+                <div class="metric-tile"><span>Mongo Sold</span><strong id="reconSold" class="mono">—</strong></div>
+                <div class="metric-tile"><span>Redis Avail</span><strong id="invAvailable" class="mono">—</strong></div>
+                <div class="metric-tile"><span>Fast Stream</span><strong id="reconFastStreamLen" class="mono">—</strong></div>
+                <div class="metric-tile"><span>Pay Stream</span><strong id="reconPayStreamLen" class="mono">—</strong></div>
+              </div>
+              <form id="reconcileForm" class="inline-form">
+                <input id="reconcileTotalInput" type="number" min="0" value="50" placeholder="Original total qty" class="mono" required />
+                <button id="reconcileBtn" type="submit" class="btn btn-secondary btn-sm">Reconcile Key</button>
+              </form>
+              <div id="reconMsg" class="status-msg"></div>
             </div>
-            <div id="queueMsg" class="status-msg"></div>
+
+            <!-- Live Redis Event Stream -->
+            <div class="sub-panel">
+              <div class="card-head">
+                <h3>Live Redis Event Stream</h3>
+                <span id="streamKeyBadge" class="status-pill status-ok mono">ff:events</span>
+              </div>
+              <div class="table-wrap" style="max-height: 360px;">
+                <table>
+                  <thead>
+                    <tr>
+                      <th>Event</th>
+                      <th>Order ID</th>
+                      <th>Trace ID</th>
+                      <th>Time</th>
+                    </tr>
+                  </thead>
+                  <tbody id="eventsBody">
+                    <tr><td colspan="4" class="muted">No events yet.</td></tr>
+                  </tbody>
+                </table>
+              </div>
+            </div>
           </div>
         </div>
-      </section>
+      </details>
     </div>
   </main>
 

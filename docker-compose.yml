@@ -164,6 +164,9 @@ services:
     environment:
       PORT: 8080
       ADMISSION_ENABLED: ${ADMISSION_ENABLED:-false}
+      ACCESS_TOKEN_SECRET: ${ACCESS_TOKEN_SECRET}
+      JWT_ISSUER: flashflow-auth
+      JWT_AUDIENCE: flashflow-api
       GATEWAY_ORIGIN: http://load-balancer
       AUTH_ORIGIN: http://auth-service:3001
       STOCK_ORIGIN: http://stock-service:3002

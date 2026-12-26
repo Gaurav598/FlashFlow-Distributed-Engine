@@ -3,7 +3,8 @@ const state = {
   productId: "phone-1",
   pollTimer: null,
   pollingInFlight: false,
-  simTimer: null,
+  simPollTimer: null,
+  lastSimId: 0,
 };
 
 const $ = (id) => document.getElementById(id);
@@ -26,44 +27,54 @@ function toast(message, kind = "ok") {
     el.style.opacity = "0";
     el.style.transform = "translateY(8px)";
     setTimeout(() => el.remove(), 220);
-  }, 2800);
+  }, 3000);
 }
 
 function setMetricText(id, value) {
   const el = $(id);
+  if (!el) return;
   const formatted = typeof value === "number" ? value.toLocaleString() : String(value);
   if (el.textContent !== formatted) el.textContent = formatted;
 }
 
+function resetMonitorUI() {
+  $("raceBadge").textContent = "READY";
+  $("raceBadge").className = "status-pill status-locked mono";
+  $("raceRps").textContent = "0";
+  $("raceSku").textContent = "—";
+  $("raceElapsed").textContent = "0.0s";
+  $("racePhase").textContent = "Idle";
+  $("raceReqText").textContent = "0 / 0";
+  $("raceReqBar").style.width = "0%";
+  $("raceStockText").textContent = "0 sold / 0 available";
+  $("raceSoldBar").style.width = "0%";
+  $("raceAvailBar").style.width = "0%";
+  for (const id of ["stConfirmed", "stRejected", "stErrors", "stUsers"]) $(id).textContent = "0";
+  for (const id of ["stAvg", "stP50", "stP95", "stDur"]) $(id).textContent = "—";
+  $("simOutput").textContent = 'Ready. Click "Launch Flash Sale" to watch 10,000+ RPS live.';
+}
+
 function clearWorkspaceUI() {
   $("healthGrid").innerHTML = "";
-  $("eventsBody").innerHTML = '<tr><td colspan="4" class="muted">No events loaded yet.</td></tr>';
-  for (const id of ["kpiConfirmed", "kpiRejected", "kpiPayments", "kpiPaymentsPending", "kpiOutbox", "kpiRateLimited"]) {
+  $("eventsBody").innerHTML = '<tr><td colspan="4" class="muted">No events yet.</td></tr>';
+  for (const id of ["kpiConfirmed", "kpiRejected", "kpiPayments", "kpiPaymentsPending"]) {
     $(id).textContent = "0";
   }
-  for (const id of ["invInitial", "invAvailable", "invReserved", "invSold", "reconSold", "reconOutboxPending", "reconFastStreamLen", "reconPayStreamLen"]) {
+  for (const id of ["reconSold", "invAvailable", "reconFastStreamLen", "reconPayStreamLen"]) {
     $(id).textContent = "—";
   }
-  $("barSold").style.width = "0%";
-  $("barReserved").style.width = "0%";
-  $("barAvailable").style.width = "0%";
-  $("invMsg").textContent = "";
+  $("rulesMsg").textContent = "";
   $("reconMsg").textContent = "";
-  $("legacyNote").classList.add("hidden");
-  $("simResultBoard").classList.add("hidden");
-  $("simResultBoard").innerHTML = "";
-  $("simOutput").textContent = "Ready. Launch a simulation to inspect live metrics.";
+  resetMonitorUI();
 }
 
 function stopPolling() {
-  if (state.pollTimer) {
-    clearInterval(state.pollTimer);
-    state.pollTimer = null;
-  }
+  if (state.pollTimer) { clearInterval(state.pollTimer); state.pollTimer = null; }
+  if (state.simPollTimer) { clearInterval(state.simPollTimer); state.simPollTimer = null; }
 }
 
 function startPolling() {
-  stopPolling();
+  if (state.pollTimer) clearInterval(state.pollTimer);
   state.pollTimer = setInterval(refreshAll, 3000);
 }
 
@@ -84,6 +95,7 @@ function updateAuthUI() {
   $("loginPanel").classList.toggle("hidden", signedIn);
   $("workspace").classList.toggle("hidden", !signedIn);
   $("signOutBtn").classList.toggle("hidden", !signedIn);
+  $("resetAllBtn").classList.toggle("hidden", !signedIn);
   $("grafanaLink").classList.toggle("hidden", !signedIn);
   $("prometheusLink").classList.toggle("hidden", !signedIn);
   $("jaegerLink").classList.toggle("hidden", !signedIn);
@@ -123,9 +135,7 @@ async function refreshHealth() {
   const all = [data.gateway, ...(data.services || [])];
   $("healthGrid").innerHTML = all.map((svc) => {
     const cb = cbForService(svc.name);
-    const cbHtml = cb
-      ? `<span class="cb-badge cb-${esc(cb.state)}">CB:${esc(cb.state.toUpperCase())}</span>`
-      : "";
+    const cbHtml = cb ? `<span class="cb-badge cb-${esc(cb.state)}">${esc(cb.state.toUpperCase())}</span>` : "";
     return `
       <div class="health-item">
         <div><span class="dot ${svc.ok ? "dot-ok" : "dot-err"}"></span><strong>${esc(svc.name)}</strong>${cbHtml}</div>
@@ -147,24 +157,11 @@ async function refreshTelemetryAndEvents() {
   if (!d) return true;
 
   setMetricText("kpiConfirmed", d.ordersConfirmed);
-  setMetricText("kpiRejected", d.ordersRejected);
   setMetricText("kpiPayments", d.paymentsCaptured);
   setMetricText("kpiPaymentsPending", d.paymentsPending);
-  setMetricText("kpiOutbox", d.outboxPublished);
-  setMetricText("kpiRateLimited", d.admissionRejected);
-  $("admissionBadge").textContent = d.admissionEnabled ? "ON" : "OFF";
-
-  setMetricText("reconOutboxPending", d.outboxPending);
   setMetricText("reconFastStreamLen", d.fastStreamLength ?? 0);
   setMetricText("reconPayStreamLen", d.paymentStreamLength);
-  $("streamKeyBadge").textContent = `${d.streamKey} + fast + payments`;
-
-  if (d.legacyConfirmed > 0) {
-    $("legacyNote").textContent = `${d.legacyConfirmed.toLocaleString()} pre-upgrade legacy confirmed orders preserved in MongoDB (no paymentStatus field).`;
-    $("legacyNote").classList.remove("hidden");
-  } else {
-    $("legacyNote").classList.add("hidden");
-  }
+  $("streamKeyBadge").textContent = `${d.streamKey} + fast + pay`;
 
   const rows = d.recentEvents || [];
   $("eventsBody").innerHTML = rows.length
@@ -180,125 +177,189 @@ async function refreshTelemetryAndEvents() {
         return `
           <tr>
             <td><span class="ev-chip ${cls}">${esc(type)}</span></td>
-            <td><button class="copy-btn" data-copy="${esc(orderId)}" title="Copy full Order ID"><code>${esc(orderId.slice(-10) || "—")}</code></button></td>
-            <td><button class="copy-btn" data-copy="${esc(traceId)}" title="Copy Trace ID"><code>${esc(traceId.slice(0, 12) || "—")}</code></button></td>
+            <td><button class="copy-btn" data-copy="${esc(orderId)}"><code>${esc(orderId.slice(-10) || "—")}</code></button></td>
+            <td><button class="copy-btn" data-copy="${esc(traceId)}"><code>${esc(traceId.slice(0, 12) || "—")}</code></button></td>
             <td class="muted mono">${e.emittedAt ? esc(new Date(e.emittedAt).toLocaleTimeString()) : "—"}</td>
           </tr>
         `;
       }).join("")
-    : '<tr><td colspan="4" class="muted">No events published yet.</td></tr>';
+    : '<tr><td colspan="4" class="muted">No events yet.</td></tr>';
   return true;
 }
 
-async function refreshInventoryAndRecon() {
+async function refreshAdvancedInventory() {
   const pid = encodeURIComponent(state.productId);
-  $("rulesProductLabel").textContent = state.productId;
-  $("queueProductLabel").textContent = state.productId;
   const [invRes, reconRes, saleRes] = await Promise.all([
     api(`/api/v1/stock/products/${pid}`),
     api(`/api/v1/orders/reconciliation/${pid}`),
     api(`/api/v1/stock/products/${pid}/sale`),
   ]);
-  if (invRes.status === 401 || invRes.status === 403 || reconRes.status === 401 || reconRes.status === 403) {
-    forceSignOut("Session expired or unauthorized. Please sign in as admin.");
-    return false;
-  }
-
-  if (saleRes.status === 200 && saleRes.payload?.data) {
-    const s = saleRes.payload.data;
-    const phaseEl = $("salePhaseBadge");
-    const tags = [s.phase.toUpperCase()];
-    if (s.maxPerUser > 0) tags.push(`Max ${s.maxPerUser}/user`);
-    if (s.queueRequired) tags.push("FIFO Queue ON");
-    if (!s.configured) tags.push("No Limits");
-    phaseEl.textContent = tags.join(" · ");
-    phaseEl.className = `status-pill mono ${s.phase === "live" ? "status-ok" : s.phase === "scheduled" ? "status-locked" : "status-err"}`;
-  }
+  if (invRes.status === 401 || invRes.status === 403) return false;
 
   if (reconRes.status === 200 && reconRes.payload?.data) {
     setMetricText("reconSold", reconRes.payload.data.confirmedSoldQuantity);
   }
-
-  const badge = $("invariantBadge");
-  if (invRes.status !== 200 || !invRes.payload?.data) {
-    $("invInitial").textContent = "—";
+  if (invRes.status === 200 && invRes.payload?.data) {
+    setMetricText("invAvailable", invRes.payload.data.available);
+  } else {
     $("invAvailable").textContent = "—";
-    $("invReserved").textContent = "—";
-    $("invSold").textContent = "—";
-    $("barSold").style.width = "0%";
-    $("barReserved").style.width = "0%";
-    $("barAvailable").style.width = "0%";
-    badge.textContent = invRes.status === 404 ? "Missing in Redis" : `HTTP ${invRes.status}`;
-    badge.className = "status-pill status-locked";
-    return true;
   }
-
-  const { initial, available, reserved, sold } = invRes.payload.data;
-  setMetricText("invInitial", initial);
-  setMetricText("invAvailable", available);
-  setMetricText("invReserved", reserved);
-  setMetricText("invSold", sold);
-  const total = Math.max(1, initial);
-  $("barSold").style.width = `${(sold / total) * 100}%`;
-  $("barReserved").style.width = `${(reserved / total) * 100}%`;
-  $("barAvailable").style.width = `${(available / total) * 100}%`;
-
-  const holds = initial === available + reserved + sold && available >= 0 && reserved >= 0 && sold >= 0;
-  badge.textContent = holds ? "Invariant OK" : "VIOLATED";
-  badge.className = `status-pill ${holds ? "status-ok" : "status-err"}`;
+  if (saleRes.status === 200 && saleRes.payload?.data) {
+    const s = saleRes.payload.data;
+    const tags = [s.phase.toUpperCase()];
+    if (s.maxPerUser > 0) tags.push(`Max ${s.maxPerUser}/u`);
+    if (s.queueRequired) tags.push("Queue ON");
+    $("salePhaseBadge").textContent = tags.join(" · ");
+    $("salePhaseBadge").className = `status-pill mono ${s.phase === "live" ? "status-ok" : "status-locked"}`;
+  }
   return true;
 }
 
-// Guard prevents overlapping polls from ever queueing behind slow requests.
+function renderLiveSimState(sim) {
+  if (!sim || sim.phase === "idle") return;
+
+  const isRunning = Boolean(sim.running);
+  $("runSimBtn").disabled = isRunning;
+  $("runDupBtn").disabled = isRunning;
+  $("stopSimBtn").classList.toggle("hidden", !isRunning);
+
+  $("raceSku").textContent = sim.productId || "—";
+  $("raceElapsed").textContent = `${((sim.elapsedMs || 0) / 1000).toFixed(1)}s`;
+  $("stUsers").textContent = (sim.userPool || 0).toLocaleString();
+
+  const phaseLabels = {
+    preparing: "Initializing Stock…",
+    "minting-users": `Minting ${(sim.userPool || 0).toLocaleString()} Unique Buyers…`,
+    running: `Firing (${sim.vus} VUs · ${sim.engineMode})`,
+    completed: "Completed",
+    cancelled: "Stopped",
+    error: "Failed",
+  };
+  $("racePhase").textContent = phaseLabels[sim.phase] || sim.phase;
+
+  // Live stock drain bar
+  const inv = sim.liveInventory || sim.result?.finalInventory;
+  if (inv) {
+    const total = Math.max(1, inv.initial);
+    $("raceSoldBar").style.width = `${(inv.sold / total) * 100}%`;
+    $("raceAvailBar").style.width = `${(inv.available / total) * 100}%`;
+    $("raceStockText").textContent = `${inv.sold.toLocaleString()} sold / ${inv.available.toLocaleString()} left`;
+  }
+
+  if (isRunning) {
+    $("raceBadge").textContent = "RUNNING LIVE";
+    $("raceBadge").className = "status-pill status-cyan mono";
+    const rpsVal = Math.round(sim.liveRps || 0);
+    $("raceRps").textContent = rpsVal.toLocaleString();
+
+    if (sim.targetRequests > 0) {
+      const pct = Math.min(100, ((sim.liveCompleted || 0) / sim.targetRequests) * 100);
+      $("raceReqBar").style.width = `${pct}%`;
+      $("raceReqText").textContent = `${(sim.liveCompleted || 0).toLocaleString()} / ${sim.targetRequests.toLocaleString()}`;
+    } else if (sim.durationSec > 0) {
+      const pct = Math.min(100, ((sim.elapsedMs || 0) / (sim.durationSec * 1000)) * 100);
+      $("raceReqBar").style.width = `${pct}%`;
+      $("raceReqText").textContent = `${(sim.liveCompleted || 0).toLocaleString()} sent (${sim.durationSec}s timed)`;
+    }
+    if (inv) setMetricText("stConfirmed", inv.sold);
+    return;
+  }
+
+  // Completed / Error
+  if (sim.phase === "error") {
+    $("raceBadge").textContent = "ERROR";
+    $("raceBadge").className = "status-pill status-err mono";
+    $("simOutput").textContent = sim.error || "Simulation error";
+    return;
+  }
+
+  const r = sim.result;
+  if (!r) return;
+
+  const pass = r.zeroOversellInvariant === "PASS" && r.counts.unexpected === 0;
+  $("raceBadge").textContent = pass ? "ZERO OVERSELL · PASS" : r.zeroOversellInvariant === "PASS" ? "ZERO OVERSELL" : "CHECK";
+  $("raceBadge").className = `status-pill mono ${r.zeroOversellInvariant === "PASS" ? "status-ok" : "status-err"}`;
+
+  $("raceRps").textContent = Math.round(r.rps).toLocaleString();
+  $("raceReqBar").style.width = "100%";
+  $("raceReqText").textContent = `${r.buyers.toLocaleString()} / ${r.buyers.toLocaleString()} (100%)`;
+
+  setMetricText("stConfirmed", r.counts.confirmed);
+  setMetricText("stRejected", r.counts.rejected);
+  setMetricText("stErrors", r.counts.unexpected);
+  setMetricText("kpiRejected", r.counts.rejected);
+  $("stErrors").style.color = r.counts.unexpected > 0 ? "var(--rose)" : "var(--green-bright)";
+  $("stAvg").textContent = `${r.latency.avgMs}ms`;
+  $("stP50").textContent = `${r.latency.p50Ms}ms`;
+  $("stP95").textContent = `${r.latency.p95Ms}ms`;
+  $("stDur").textContent = `${(r.durationMs / 1000).toFixed(1)}s`;
+  $("simOutput").textContent = JSON.stringify(r, null, 2);
+
+  if (state.lastSimId !== sim.runId) {
+    state.lastSimId = sim.runId;
+    state.productId = r.productId;
+    $("productIdInput").value = r.productId;
+    toast(`Done! ${Math.round(r.rps).toLocaleString()} RPS · ${r.counts.confirmed.toLocaleString()} sold · 0 oversell`);
+    refreshAll();
+  }
+}
+
+async function pollSimStatus() {
+  if (!state.adminToken) return;
+  const { status, payload } = await api("/dashboard/simulate/status");
+  if (status !== 200 || !payload?.data) return;
+  renderLiveSimState(payload.data);
+  if (!payload.data.running && state.simPollTimer) {
+    clearInterval(state.simPollTimer);
+    state.simPollTimer = null;
+  }
+}
+
+function startSimPolling() {
+  if (state.simPollTimer) clearInterval(state.simPollTimer);
+  state.simPollTimer = setInterval(pollSimStatus, 450);
+  pollSimStatus();
+}
+
 async function refreshAll() {
   if (!state.adminToken || state.pollingInFlight) return;
   state.pollingInFlight = true;
   try {
-    await Promise.all([refreshHealth(), refreshTelemetryAndEvents(), refreshInventoryAndRecon()]);
+    await Promise.all([refreshHealth(), refreshTelemetryAndEvents(), refreshAdvancedInventory()]);
   } finally {
     state.pollingInFlight = false;
   }
 }
 
-// Click-to-copy delegation for Event Feed IDs
+// Click-to-copy delegation
 $("eventsBody").addEventListener("click", async (e) => {
   const btn = e.target.closest(".copy-btn");
   if (!btn?.dataset.copy) return;
   try {
     await navigator.clipboard.writeText(btn.dataset.copy);
     toast(`Copied ${btn.dataset.copy.slice(0, 14)}…`);
-  } catch {
-    toast("Clipboard unavailable", "err");
-  }
+  } catch {}
 });
 
-// Password visibility toggle
+// Password toggle
 $("togglePwdBtn").addEventListener("click", () => {
   const input = $("adminPassword");
-  const isPwd = input.type === "password";
-  input.type = isPwd ? "text" : "password";
+  input.type = input.type === "password" ? "text" : "password";
 });
 
-// Quick stock presets
-document.querySelectorAll(".preset-chip[data-qty]").forEach((btn) => {
-  btn.addEventListener("click", () => {
-    $("initQtyInput").value = btn.dataset.qty;
-  });
-});
-
-// Quick simulator presets
+// Simulator presets
 document.querySelectorAll(".sim-preset").forEach((btn) => {
   btn.addEventListener("click", () => {
     $("simBuyers").value = btn.dataset.b;
     $("simStock").value = btn.dataset.s;
     $("simUsers").value = btn.dataset.u;
     $("simDuration").value = btn.dataset.d ?? "0";
-    if (btn.dataset.m !== undefined) $("simEngineMode").value = btn.dataset.m;
+    if (btn.dataset.m) $("simEngineMode").value = btn.dataset.m;
     $("simError").classList.add("hidden");
   });
 });
 
-// Dual-Mode Switch (Sync Saga <-> Async Fast-Path)
+// Dual-Mode Switch
 for (const id of ["modeSyncBtn", "modeFastBtn"]) {
   $(id).addEventListener("click", async () => {
     if (!state.adminToken) return;
@@ -310,73 +371,32 @@ for (const id of ["modeSyncBtn", "modeFastBtn"]) {
     if (status === 200) {
       $("modeSyncBtn").classList.toggle("active", mode !== "fast");
       $("modeFastBtn").classList.toggle("active", mode === "fast");
-      toast(`Engine switched to ${mode === "fast" ? "Async Fast-Path (5k+ RPS)" : "Sync Saga"}`);
+      $("simEngineMode").value = mode;
+      toast(`Engine switched to ${mode === "fast" ? "Async Fast-Path (15k+ RPS)" : "Sync Saga"}`);
     } else {
       toast(payload?.message || "Failed to switch engine mode", "err");
     }
   });
 }
 
-// Flash Sale Scheduler Rules
-$("saleRulesForm").addEventListener("submit", async (e) => {
-  e.preventDefault();
+// Reset All (0) button
+$("resetAllBtn").addEventListener("click", async () => {
   if (!state.adminToken) return;
-  const maxPerUser = Number($("ruleMaxPerUser").value || 0);
-  const startsIn = Number($("ruleStartsIn").value || 0);
-  const endsIn = Number($("ruleEndsIn").value || 0);
-  const queueRequired = $("ruleQueueRequired").checked;
-  const now = Date.now();
-  const { status, payload } = await api(`/api/v1/stock/products/${encodeURIComponent(state.productId)}/sale`, {
-    method: "PUT",
-    body: {
-      maxPerUser,
-      startsAt: startsIn > 0 ? now + startsIn * 1000 : 0,
-      endsAt: endsIn > 0 ? now + endsIn * 1000 : 0,
-      queueRequired,
-    },
-  });
-  if (status === 200) {
-    $("rulesMsg").textContent = `Rules saved for ${state.productId}.`;
-    toast("Flash sale rules updated");
-    await refreshInventoryAndRecon();
-  } else {
-    $("rulesMsg").textContent = payload?.message || `Failed (${status})`;
-    toast(payload?.message || "Failed to save rules", "err");
-  }
-});
-
-$("clearRulesBtn").addEventListener("click", async () => {
-  if (!state.adminToken) return;
-  $("ruleMaxPerUser").value = "0";
-  $("ruleStartsIn").value = "0";
-  $("ruleEndsIn").value = "0";
-  $("ruleQueueRequired").checked = false;
-  const { status } = await api(`/api/v1/stock/products/${encodeURIComponent(state.productId)}/sale`, {
-    method: "PUT",
-    body: { maxPerUser: 0, startsAt: 0, endsAt: 0, queueRequired: false },
-  });
-  if (status === 200) {
-    $("rulesMsg").textContent = `Cleared rules for ${state.productId}.`;
-    toast("Sale rules reset");
-    await refreshInventoryAndRecon();
-  }
-});
-
-// Admit Waiting Room Batch
-$("admitQueueBtn").addEventListener("click", async () => {
-  if (!state.adminToken) return;
-  const count = Number($("admitCountInput").value || 50);
-  const passTtlSeconds = Number($("admitTtlInput").value || 120);
-  const { status, payload } = await api(`/api/v1/queue/${encodeURIComponent(state.productId)}/admit`, {
-    method: "POST",
-    body: { count, passTtlSeconds },
-  });
-  if (status === 200 && payload?.data) {
-    $("queueMsg").textContent = `Admitted ${payload.data.admittedCount} buyers (${payload.data.remaining} remaining in queue).`;
-    toast(`Admitted ${payload.data.admittedCount} from waiting room`);
-  } else {
-    $("queueMsg").textContent = payload?.message || `Failed (${status})`;
-    toast(payload?.message || "Admit failed", "err");
+  const ok = window.confirm("Reset all orders, Redis inventory, streams, and screen counters to 0? (Your admin login stays intact.)");
+  if (!ok) return;
+  $("resetAllBtn").disabled = true;
+  try {
+    const { status, payload } = await api("/dashboard/reset", { method: "POST" });
+    if (status === 200) {
+      state.lastSimId = 0;
+      clearWorkspaceUI();
+      toast(`Reset complete — cleared ${(payload.data?.ordersDeleted || 0).toLocaleString()} orders`);
+      await refreshAll();
+    } else {
+      toast(payload?.message || "Reset failed", "err");
+    }
+  } finally {
+    $("resetAllBtn").disabled = false;
   }
 });
 
@@ -412,7 +432,7 @@ $("loginForm").addEventListener("submit", async (e) => {
       return;
     }
     if (payload?.data?.user?.role !== "admin") {
-      errBox.textContent = "Administrator role required to access this control plane.";
+      errBox.textContent = "Administrator role required.";
       errBox.classList.remove("hidden");
       return;
     }
@@ -420,9 +440,10 @@ $("loginForm").addEventListener("submit", async (e) => {
     sessionStorage.setItem("ff_admin_token", state.adminToken);
     $("adminPassword").value = "";
     updateAuthUI();
-    toast("Welcome back — control plane unlocked");
+    toast("Control plane unlocked");
     await refreshAll();
     startPolling();
+    pollSimStatus();
   } finally {
     submitBtn.disabled = false;
     label.textContent = "Unlock Control Plane";
@@ -433,115 +454,10 @@ $("loginForm").addEventListener("submit", async (e) => {
 
 $("signOutBtn").addEventListener("click", () => {
   forceSignOut();
-  toast("Signed out securely");
+  toast("Signed out");
 });
 
-$("loadProductBtn").addEventListener("click", async () => {
-  state.productId = $("productIdInput").value.trim() || "phone-1";
-  await refreshInventoryAndRecon();
-  toast(`Inspecting ${state.productId}`);
-});
-
-$("initStockForm").addEventListener("submit", async (e) => {
-  e.preventDefault();
-  if (!state.adminToken) return;
-  state.productId = $("productIdInput").value.trim() || "phone-1";
-  const quantity = Number($("initQtyInput").value);
-  const { status, payload } = await api(`/api/v1/stock/products/${encodeURIComponent(state.productId)}`, {
-    method: "PUT",
-    body: { quantity },
-  });
-  if (status === 200) {
-    $("invMsg").textContent = `Updated ${state.productId} → ${quantity.toLocaleString()} units.`;
-    toast(`Stock updated to ${quantity.toLocaleString()}`);
-  } else {
-    $("invMsg").textContent = `Error (${status}): ${payload?.message || "failed"}`;
-    toast(payload?.message || "Stock update failed", "err");
-  }
-  await refreshInventoryAndRecon();
-});
-
-$("reconcileForm").addEventListener("submit", async (e) => {
-  e.preventDefault();
-  if (!state.adminToken) return;
-  const totalQuantity = Number($("reconcileTotalInput").value);
-  const { status, payload } = await api(`/api/v1/stock/products/${encodeURIComponent(state.productId)}/reconcile`, {
-    method: "POST",
-    body: { totalQuantity },
-  });
-  if (status === 200) {
-    $("reconMsg").textContent = `Reconciled: available=${payload.data.available}, sold=${payload.data.sold}.`;
-    toast("Redis key reconciled from MongoDB");
-  } else {
-    $("reconMsg").textContent = `Rejected (${status}): ${payload?.message || "failed"}`;
-    toast(payload?.message || "Reconciliation rejected", "err");
-  }
-  await Promise.all([refreshInventoryAndRecon(), refreshTelemetryAndEvents()]);
-});
-
-$("refreshReconBtn").addEventListener("click", () => {
-  refreshAll();
-  toast("Telemetry refreshed");
-});
-
-function setSimRunning(running, text = "Running wave server-side…") {
-  $("runSimBtn").disabled = running;
-  $("runDupBtn").disabled = running;
-  $("simRunningBar").classList.toggle("hidden", !running);
-  $("simRunningText").textContent = text;
-  if (running) {
-    const start = performance.now();
-    $("simTimer").textContent = "0.0s";
-    state.simTimer = setInterval(() => {
-      $("simTimer").textContent = `${((performance.now() - start) / 1000).toFixed(1)}s`;
-    }, 100);
-  } else if (state.simTimer) {
-    clearInterval(state.simTimer);
-    state.simTimer = null;
-  }
-}
-
-function renderFlashResult(d) {
-  const pass = d.zeroOversellInvariant === "PASS";
-  $("simResultBoard").classList.remove("hidden");
-  $("simResultBoard").innerHTML = `
-    <div class="sim-res-head">
-      <strong class="mono">${esc(d.productId)}</strong>
-      <span class="status-pill ${pass ? "status-ok" : "status-err"}">${pass ? "ZERO OVERSELL PASS" : "CHECK INVARIANT"}</span>
-    </div>
-    <div class="sim-stats-grid">
-      <div class="sim-stat"><span>Confirmed</span><strong class="mono" style="color:var(--green-bright)">${esc(d.counts.confirmed)}</strong></div>
-      <div class="sim-stat"><span>Rejected</span><strong class="mono" style="color:var(--amber)">${esc(d.counts.rejected)}</strong></div>
-      <div class="sim-stat"><span>Pending</span><strong class="mono" style="color:var(--cyan)">${esc(d.counts.pending)}</strong></div>
-      <div class="sim-stat"><span>Errors</span><strong class="mono" style="color:${d.counts.unexpected ? "var(--rose)" : "var(--text-soft)"}">${esc(d.counts.unexpected)}</strong></div>
-      <div class="sim-stat"><span>RPS</span><strong class="mono">${esc(d.rps)}</strong></div>
-      <div class="sim-stat"><span>p50</span><strong class="mono">${esc(d.latency.p50Ms)}ms</strong></div>
-      <div class="sim-stat"><span>p95</span><strong class="mono">${esc(d.latency.p95Ms)}ms</strong></div>
-      <div class="sim-stat"><span>Duration</span><strong class="mono">${esc(d.durationMs)}ms</strong></div>
-    </div>
-  `;
-  $("simOutput").textContent = JSON.stringify(d, null, 2);
-}
-
-function renderDupResult(d) {
-  const pass = d.idempotencyCheck === "PASS";
-  $("simResultBoard").classList.remove("hidden");
-  $("simResultBoard").innerHTML = `
-    <div class="sim-res-head">
-      <strong class="mono">${esc(d.productId)}</strong>
-      <span class="status-pill ${pass ? "status-ok" : "status-err"}">${pass ? "IDEMPOTENCY PASS" : "CHECK RESULT"}</span>
-    </div>
-    <div class="sim-stats-grid">
-      <div class="sim-stat"><span>Sent</span><strong class="mono">${esc(d.requestsSent)}</strong></div>
-      <div class="sim-stat"><span>Unique Orders</span><strong class="mono" style="color:var(--green-bright)">${esc(d.uniqueOrderIds.length)}</strong></div>
-      <div class="sim-stat"><span>Units Sold</span><strong class="mono" style="color:var(--cyan)">${esc(d.soldUnits)}</strong></div>
-      <div class="sim-stat"><span>Duration</span><strong class="mono">${esc(d.durationMs)}ms</strong></div>
-    </div>
-  `;
-  $("simOutput").textContent = JSON.stringify(d, null, 2);
-}
-
-// Single-request server-side Flash Sale simulation (strict validation, optional timed mode)
+// Launch Flash Sale (native k6 runner with live progress!)
 $("runSimBtn").addEventListener("click", async () => {
   if (!state.adminToken) return;
   const errEl = $("simError");
@@ -551,87 +467,152 @@ $("runSimBtn").addEventListener("click", async () => {
   const stock = Number($("simStock").value);
   const userPool = Number($("simUsers").value);
   const durationSec = Number($("simDuration").value || 0);
-  const engineMode = $("simEngineMode").value;
-  const maxBuyers = engineMode === "fast" ? 25000 : 5000;
+  const engineMode = $("simEngineMode").value || "fast";
+  const maxBuyers = engineMode === "fast" ? 1000000 : 25000;
 
-  if (!Number.isInteger(stock) || stock < 1 || stock > 100000) {
-    errEl.textContent = "Stock must be an integer between 1 and 100,000.";
+  if (!Number.isInteger(stock) || stock < 1 || stock > 500000) {
+    errEl.textContent = "Stock must be between 1 and 500,000.";
     errEl.classList.remove("hidden");
     return;
   }
-  if (!Number.isInteger(userPool) || userPool < 1 || userPool > 50) {
-    errEl.textContent = "User Pool must be an integer between 1 and 50.";
+  if (!Number.isInteger(userPool) || userPool < 1 || userPool > 100000) {
+    errEl.textContent = "Unique Users must be between 1 and 100,000.";
     errEl.classList.remove("hidden");
     return;
   }
   if (!Number.isInteger(durationSec) || (durationSec !== 0 && (durationSec < 5 || durationSec > 120))) {
-    errEl.textContent = "Duration must be 0 (fixed buyers mode) or between 5 and 120 seconds.";
+    errEl.textContent = "Duration must be 0 or between 5 and 120 seconds.";
     errEl.classList.remove("hidden");
     return;
   }
-  if (durationSec === 0 && (!Number.isInteger(buyers) || buyers < 5 || buyers > maxBuyers)) {
-    errEl.textContent = `Buyers must be between 5 and ${maxBuyers.toLocaleString()} in ${engineMode || "default"} mode (use k6 in terminal for 600k+ requests).`;
+  if (durationSec === 0 && (!Number.isInteger(buyers) || buyers < 10 || buyers > maxBuyers)) {
+    errEl.textContent = `Total Requests must be between 10 and ${maxBuyers.toLocaleString()} in ${engineMode} mode.`;
     errEl.classList.remove("hidden");
     return;
   }
 
-  const label = durationSec > 0
-    ? `Running ${engineMode || "default"} timed ${durationSec}s wave vs ${stock.toLocaleString()} stock server-side…`
-    : `Running ${engineMode || "default"} ${buyers.toLocaleString()} buyers vs ${stock.toLocaleString()} stock server-side…`;
-  setSimRunning(true, label);
+  resetMonitorUI();
+  $("raceBadge").textContent = "STARTING";
+  $("raceBadge").className = "status-pill status-cyan mono";
+  $("racePhase").textContent = "Initializing…";
+
+  const { status, payload } = await api("/dashboard/simulate/flash-sale", {
+    method: "POST",
+    body: { buyers, stock, userPool, durationSec, engineMode },
+  });
+  if (status === 401 || status === 403) {
+    forceSignOut("Session expired. Please sign in again.");
+    return;
+  }
+  if (status !== 202 || !payload?.data) {
+    errEl.textContent = payload?.message || `Launch failed (HTTP ${status})`;
+    errEl.classList.remove("hidden");
+    resetMonitorUI();
+    return;
+  }
+  toast(`Launched ${buyers.toLocaleString()} reqs · ${userPool.toLocaleString()} users · ${stock.toLocaleString()} stock`);
+  startSimPolling();
+});
+
+$("stopSimBtn").addEventListener("click", async () => {
+  await api("/dashboard/simulate/stop", { method: "POST" });
+  toast("Stopping simulation…");
+});
+
+$("runDupBtn").addEventListener("click", async () => {
+  if (!state.adminToken) return;
+  $("runDupBtn").disabled = true;
   try {
-    const { status, payload } = await api("/dashboard/simulate/flash-sale", {
-      method: "POST",
-      body: { buyers, stock, userPool, durationSec, engineMode },
-    });
-    if (status === 401 || status === 403) {
-      forceSignOut("Session expired. Please sign in again.");
-      return;
+    const { status, payload } = await api("/dashboard/simulate/duplicate-storm", { method: "POST" });
+    if (status === 200 && payload?.data) {
+      const d = payload.data;
+      $("raceSku").textContent = d.productId;
+      $("raceBadge").textContent = d.idempotencyCheck === "PASS" ? "IDEMPOTENCY · PASS" : "CHECK";
+      $("raceBadge").className = `status-pill mono ${d.idempotencyCheck === "PASS" ? "status-ok" : "status-err"}`;
+      $("racePhase").textContent = "Duplicate Storm (20x)";
+      setMetricText("stConfirmed", d.soldUnits);
+      setMetricText("stRejected", 0);
+      setMetricText("stErrors", 0);
+      $("simOutput").textContent = JSON.stringify(d, null, 2);
+      toast(`Idempotency ${d.idempotencyCheck} — 20 duplicates → ${d.uniqueOrderIds.length} unique order`);
+      refreshAll();
+    } else {
+      toast(payload?.message || "Duplicate storm failed", "err");
     }
-    if (status !== 200 || !payload?.data) {
-      errEl.textContent = payload?.message || `Simulation failed (HTTP ${status})`;
-      errEl.classList.remove("hidden");
-      toast(payload?.message || `Simulation failed (${status})`, "err");
-      return;
-    }
-    state.productId = payload.data.productId;
-    $("productIdInput").value = payload.data.productId;
-    renderFlashResult(payload.data);
-    toast(`Done — ${payload.data.counts.confirmed.toLocaleString()} confirmed (${payload.data.rps} RPS)`);
-    await refreshAll();
   } finally {
-    setSimRunning(false);
+    $("runDupBtn").disabled = false;
   }
 });
 
-// Single-request server-side Duplicate Storm simulation
-$("runDupBtn").addEventListener("click", async () => {
-  if (!state.adminToken) return;
-  setSimRunning(true, "Firing 20x duplicate Idempotency-Key storm server-side…");
-  try {
-    const { status, payload } = await api("/dashboard/simulate/duplicate-storm", {
-      method: "POST",
-    });
-    if (status === 401 || status === 403) {
-      forceSignOut("Session expired. Please sign in again.");
-      return;
-    }
-    if (status !== 200 || !payload?.data) {
-      toast(payload?.message || `Duplicate storm failed (${status})`, "err");
-      return;
-    }
-    state.productId = payload.data.productId;
-    $("productIdInput").value = payload.data.productId;
-    renderDupResult(payload.data);
-    toast(`Idempotency ${payload.data.idempotencyCheck} — ${payload.data.uniqueOrderIds.length} unique order`);
-    await refreshAll();
-  } finally {
-    setSimRunning(false);
+// Advanced Drawer handlers
+$("loadProductBtn").addEventListener("click", async () => {
+  state.productId = $("productIdInput").value.trim() || "phone-1";
+  await refreshAdvancedInventory();
+  toast(`Inspecting ${state.productId}`);
+});
+
+$("saleRulesForm").addEventListener("submit", async (e) => {
+  e.preventDefault();
+  const now = Date.now();
+  const startsIn = Number($("ruleStartsIn").value || 0);
+  const endsIn = Number($("ruleEndsIn").value || 0);
+  const { status, payload } = await api(`/api/v1/stock/products/${encodeURIComponent(state.productId)}/sale`, {
+    method: "PUT",
+    body: {
+      maxPerUser: Number($("ruleMaxPerUser").value || 0),
+      startsAt: startsIn > 0 ? now + startsIn * 1000 : 0,
+      endsAt: endsIn > 0 ? now + endsIn * 1000 : 0,
+      queueRequired: $("ruleQueueRequired").checked,
+    },
+  });
+  $("rulesMsg").textContent = status === 200 ? `Rules applied to ${state.productId}.` : (payload?.message || "Failed");
+  if (status === 200) toast("Sale rules updated");
+  await refreshAdvancedInventory();
+});
+
+$("clearRulesBtn").addEventListener("click", async () => {
+  $("ruleMaxPerUser").value = "0";
+  $("ruleStartsIn").value = "0";
+  $("ruleEndsIn").value = "0";
+  $("ruleQueueRequired").checked = false;
+  const { status } = await api(`/api/v1/stock/products/${encodeURIComponent(state.productId)}/sale`, {
+    method: "PUT",
+    body: { maxPerUser: 0, startsAt: 0, endsAt: 0, queueRequired: false },
+  });
+  if (status === 200) {
+    $("rulesMsg").textContent = `Cleared rules for ${state.productId}.`;
+    toast("Sale rules cleared");
+    await refreshAdvancedInventory();
   }
+});
+
+$("admitQueueBtn").addEventListener("click", async () => {
+  const { status, payload } = await api(`/api/v1/queue/${encodeURIComponent(state.productId)}/admit`, {
+    method: "POST",
+    body: { count: 50, passTtlSeconds: 120 },
+  });
+  if (status === 200 && payload?.data) {
+    $("rulesMsg").textContent = `Admitted ${payload.data.admittedCount} (${payload.data.remaining} waiting).`;
+    toast(`Admitted ${payload.data.admittedCount} buyers`);
+  }
+});
+
+$("reconcileForm").addEventListener("submit", async (e) => {
+  e.preventDefault();
+  const totalQuantity = Number($("reconcileTotalInput").value);
+  const { status, payload } = await api(`/api/v1/stock/products/${encodeURIComponent(state.productId)}/reconcile`, {
+    method: "POST",
+    body: { totalQuantity },
+  });
+  $("reconMsg").textContent = status === 200
+    ? `Reconciled: available=${payload.data.available}, sold=${payload.data.sold}.`
+    : `Rejected (${status}): ${payload?.message || "failed"}`;
+  await refreshAdvancedInventory();
 });
 
 updateAuthUI();
 if (state.adminToken) {
   refreshAll();
   startPolling();
+  pollSimStatus();
 }
