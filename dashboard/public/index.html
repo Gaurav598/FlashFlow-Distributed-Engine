@@ -4,164 +4,318 @@
   <meta charset="UTF-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1.0" />
   <title>FlashFlow — Distributed Control Plane</title>
-  <meta name="theme-color" content="#0b1020" />
+  <meta name="theme-color" content="#050814" />
   <link rel="icon" type="image/svg+xml" href="/favicon.svg" />
   <link rel="apple-touch-icon" href="/favicon.svg" />
+  <link rel="preconnect" href="https://fonts.googleapis.com" />
+  <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
+  <link href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700;800&family=JetBrains+Mono:wght@400;500;600&display=swap" rel="stylesheet" />
   <link rel="stylesheet" href="/style.css" />
 </head>
 <body>
+  <!-- Atmospheric animated canvas -->
+  <div class="bg-scene" aria-hidden="true">
+    <div class="orb orb-cyan"></div>
+    <div class="orb orb-emerald"></div>
+    <div class="orb orb-indigo"></div>
+    <div class="bg-grid"></div>
+  </div>
+
+  <!-- Toast Stack -->
+  <div id="toastStack" class="toast-stack" aria-live="polite"></div>
+
+  <!-- Top Navigation -->
   <header class="topbar">
     <div class="brand">
-      <img src="/favicon.svg" alt="FlashFlow logo" class="brand-logo" width="38" height="38" />
+      <div class="logo-shell">
+        <img src="/favicon.svg" alt="FlashFlow logo" class="brand-logo" width="34" height="34" />
+      </div>
       <div>
         <h1>FlashFlow</h1>
         <p class="subtitle">Distributed Reservation Saga &amp; Telemetry Control Plane</p>
       </div>
     </div>
     <div class="top-actions">
-      <a id="grafanaLink" class="chip link-chip hidden" href="http://localhost:3005" target="_blank" rel="noreferrer">Grafana :3005</a>
-      <a id="prometheusLink" class="chip link-chip hidden" href="http://localhost:9090" target="_blank" rel="noreferrer">Prometheus :9090</a>
-      <span id="authStatus" class="chip chip-warn">Locked</span>
+      <a id="grafanaLink" class="nav-pill hidden" href="http://localhost:3005" target="_blank" rel="noreferrer">
+        <span class="pill-dot dot-cyan"></span>Grafana <code>:3005</code>
+      </a>
+      <a id="prometheusLink" class="nav-pill hidden" href="http://localhost:9090" target="_blank" rel="noreferrer">
+        <span class="pill-dot dot-amber"></span>Prometheus <code>:9090</code>
+      </a>
+      <span id="livePulse" class="status-pill status-locked">
+        <span class="pulse-dot"></span>
+        <span id="authStatus">Locked</span>
+      </span>
       <button id="signOutBtn" class="btn btn-ghost hidden" type="button">Sign Out</button>
     </div>
   </header>
 
   <main class="container">
-    <!-- Auth Gate: Only visible when signed out -->
-    <section id="loginPanel" class="card login-card login-gate">
-      <div>
-        <h2>Admin Sign-In Required</h2>
-        <p class="muted">This control plane is locked. Sign in with your bootstrap administrator account from <code>.env</code> to view live cluster telemetry, inventory, event streams, and run simulations.</p>
+    <!-- Auth Gate: Centered flagship login view -->
+    <section id="loginPanel" class="auth-stage">
+      <div class="auth-hero-mark">
+        <div class="halo-ring"></div>
+        <div class="halo-ring halo-ring-2"></div>
+        <img src="/favicon.svg" alt="FlashFlow" class="auth-logo" width="68" height="68" />
       </div>
-      <form id="loginForm" class="login-form">
-        <input id="adminEmail" type="email" value="admin@flashflow.local" placeholder="Admin email" required />
-        <input id="adminPassword" type="password" placeholder="Admin password" required />
-        <button type="submit" class="btn btn-primary">Sign In</button>
-      </form>
-      <div id="loginError" class="error-text hidden"></div>
+
+      <div id="loginCard" class="glass-card login-card">
+        <div class="login-head">
+          <span class="eyebrow">Control Plane Access</span>
+          <h2>Sign in to FlashFlow</h2>
+          <p class="muted">Authenticate with your bootstrap administrator credentials from <code>.env</code> to unlock live cluster telemetry, inventory controls, and server-side load simulations.</p>
+        </div>
+
+        <form id="loginForm" class="login-form" autocomplete="on">
+          <div class="field">
+            <label for="adminEmail">Administrator Email</label>
+            <div class="input-wrap">
+              <svg class="input-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8"><rect x="3" y="5" width="18" height="14" rx="2"/><path d="m3 7 9 6 9-6"/></svg>
+              <input id="adminEmail" name="email" type="email" value="admin@flashflow.local" placeholder="admin@flashflow.local" autocomplete="username" required />
+            </div>
+          </div>
+
+          <div class="field">
+            <label for="adminPassword">Password</label>
+            <div class="input-wrap">
+              <svg class="input-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8"><rect x="4" y="11" width="16" height="10" rx="2"/><path d="M8 11V7a4 4 0 0 1 8 0v4"/></svg>
+              <input id="adminPassword" name="password" type="password" placeholder="Enter admin password" autocomplete="current-password" required />
+              <button id="togglePwdBtn" class="eye-btn" type="button" aria-label="Toggle password visibility">
+                <svg id="eyeIcon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8"><path d="M2 12s3.5-7 10-7 10 7 10 7-3.5 7-10 7S2 12 2 12Z"/><circle cx="12" cy="12" r="3"/></svg>
+              </button>
+            </div>
+          </div>
+
+          <div id="loginError" class="error-banner hidden" role="alert"></div>
+
+          <button id="loginSubmitBtn" type="submit" class="btn btn-primary btn-lg btn-shimmer">
+            <span class="btn-label">Unlock Control Plane</span>
+            <svg class="btn-arrow" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M5 12h14"/><path d="m13 5 7 7-7 7"/></svg>
+            <span class="spinner hidden" aria-hidden="true"></span>
+          </button>
+        </form>
+      </div>
+
+      <div class="feature-pills">
+        <span class="feature-pill">Atomic Redis Lua</span>
+        <span class="feature-pill">Recoverable Saga</span>
+        <span class="feature-pill">Outbox &amp; Streams</span>
+        <span class="feature-pill">Prometheus &amp; Traces</span>
+      </div>
     </section>
 
-    <!-- Protected Workspace: Completely hidden until Admin signs in -->
+    <!-- Protected Workspace -->
     <div id="workspace" class="workspace hidden">
-      <!-- Service Health Strip -->
-      <section class="card">
+      <!-- Cluster Health Strip -->
+      <section class="glass-card health-card animate-in" style="--delay: 0ms">
         <div class="card-head">
-          <h2>Cluster Health</h2>
-          <span id="lastRefresh" class="muted">Syncing...</span>
+          <div class="head-title">
+            <span class="section-icon icon-green">
+              <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M22 12h-4l-3 9L9 3l-3 9H2"/></svg>
+            </span>
+            <h2>Cluster Health</h2>
+          </div>
+          <span id="lastRefresh" class="muted mono">Syncing...</span>
         </div>
         <div id="healthGrid" class="health-grid"></div>
       </section>
 
-      <!-- Durable MongoDB + Live Prometheus KPI Strip -->
-      <section class="kpi-grid">
-        <div class="kpi-card">
-          <span class="kpi-label">Orders Confirmed</span>
-          <strong id="kpiConfirmed" class="kpi-value text-green">0</strong>
+      <!-- KPI Strip -->
+      <section class="kpi-grid animate-in" style="--delay: 60ms">
+        <div class="kpi-card kpi-green">
+          <div class="kpi-top">
+            <span class="kpi-label">Orders Confirmed</span>
+            <span class="kpi-tag">DB</span>
+          </div>
+          <strong id="kpiConfirmed" class="kpi-value mono">0</strong>
+          <span class="kpi-sub">Durable Saga commits</span>
         </div>
-        <div class="kpi-card">
-          <span class="kpi-label">Rejected / Sold Out</span>
-          <strong id="kpiRejected" class="kpi-value text-amber">0</strong>
+        <div class="kpi-card kpi-amber">
+          <div class="kpi-top">
+            <span class="kpi-label">Rejected / Sold Out</span>
+            <span class="kpi-tag">DB</span>
+          </div>
+          <strong id="kpiRejected" class="kpi-value mono">0</strong>
+          <span class="kpi-sub">Zero-oversell blocks</span>
         </div>
-        <div class="kpi-card">
-          <span class="kpi-label">Payments Captured</span>
-          <strong id="kpiPayments" class="kpi-value text-cyan">0</strong>
+        <div class="kpi-card kpi-cyan">
+          <div class="kpi-top">
+            <span class="kpi-label">Payments Captured</span>
+            <span class="kpi-tag">DB</span>
+          </div>
+          <strong id="kpiPayments" class="kpi-value mono">0</strong>
+          <span class="kpi-sub">Async stream worker</span>
         </div>
-        <div class="kpi-card">
-          <span class="kpi-label">Payments Pending</span>
-          <strong id="kpiPaymentsPending" class="kpi-value text-amber">0</strong>
+        <div class="kpi-card kpi-rose">
+          <div class="kpi-top">
+            <span class="kpi-label">Payments Pending</span>
+            <span class="kpi-tag">SYNC</span>
+          </div>
+          <strong id="kpiPaymentsPending" class="kpi-value mono">0</strong>
+          <span class="kpi-sub">Target: 0 stranded</span>
         </div>
-        <div class="kpi-card">
-          <span class="kpi-label">Outbox Published</span>
-          <strong id="kpiOutbox" class="kpi-value text-purple">0</strong>
+        <div class="kpi-card kpi-purple">
+          <div class="kpi-top">
+            <span class="kpi-label">Outbox Published</span>
+            <span class="kpi-tag">DB</span>
+          </div>
+          <strong id="kpiOutbox" class="kpi-value mono">0</strong>
+          <span class="kpi-sub">Relayed to Redis Streams</span>
         </div>
-        <div class="kpi-card">
-          <span class="kpi-label">Rate Limited (429)</span>
-          <strong id="kpiRateLimited" class="kpi-value text-red">0</strong>
+        <div class="kpi-card kpi-slate">
+          <div class="kpi-top">
+            <span class="kpi-label">Rate Limited (429)</span>
+            <span id="admissionBadge" class="kpi-tag">OFF</span>
+          </div>
+          <strong id="kpiRateLimited" class="kpi-value mono">0</strong>
+          <span class="kpi-sub">Admission gate status</span>
         </div>
       </section>
 
-      <div class="two-col">
-        <!-- Live Inventory Panel -->
-        <section class="card">
+      <!-- Row 1: Inventory + Simulator -->
+      <div class="two-col animate-in" style="--delay: 120ms">
+        <section class="glass-card">
           <div class="card-head">
-            <h2>Live Inventory Counter</h2>
-            <span id="invariantBadge" class="chip">Waiting</span>
+            <div class="head-title">
+              <span class="section-icon icon-cyan">
+                <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="m7.5 4.27 9 5.15M21 8a2 2 0 0 0-1-1.73l-7-4a2 2 0 0 0-2 0l-7 4A2 2 0 0 0 3 8v8a2 2 0 0 0 1 1.73l7 4a2 2 0 0 0 2 0l7-4A2 2 0 0 0 21 16Z"/><path d="m3.3 7 8.7 5 8.7-5M12 22V12"/></svg>
+              </span>
+              <h2>Live Inventory Counter</h2>
+            </div>
+            <span id="invariantBadge" class="status-pill status-locked">Waiting</span>
           </div>
+
           <div class="inline-form mb">
-            <input id="productIdInput" type="text" value="phone-1" placeholder="Product ID (e.g. phone-1)" />
+            <input id="productIdInput" type="text" value="phone-1" placeholder="Product ID (e.g. phone-1)" class="mono" />
             <button id="loadProductBtn" class="btn btn-secondary" type="button">Inspect</button>
           </div>
+
           <div class="inv-grid">
-            <div class="inv-box"><span>Initial</span><strong id="invInitial">—</strong></div>
-            <div class="inv-box"><span>Available</span><strong id="invAvailable" class="text-green">—</strong></div>
-            <div class="inv-box"><span>Reserved</span><strong id="invReserved" class="text-amber">—</strong></div>
-            <div class="inv-box"><span>Sold</span><strong id="invSold" class="text-cyan">—</strong></div>
+            <div class="metric-tile"><span>Initial</span><strong id="invInitial" class="mono">—</strong></div>
+            <div class="metric-tile tile-green"><span>Available</span><strong id="invAvailable" class="mono">—</strong></div>
+            <div class="metric-tile tile-amber"><span>Reserved</span><strong id="invReserved" class="mono">—</strong></div>
+            <div class="metric-tile tile-cyan"><span>Sold</span><strong id="invSold" class="mono">—</strong></div>
+          </div>
+
+          <div class="bar-legend">
+            <span><i class="swatch sw-sold"></i>Sold</span>
+            <span><i class="swatch sw-res"></i>Reserved</span>
+            <span><i class="swatch sw-avail"></i>Available</span>
           </div>
           <div class="progress-bar">
             <div id="barSold" class="bar bar-sold" style="width:0%"></div>
             <div id="barReserved" class="bar bar-reserved" style="width:0%"></div>
             <div id="barAvailable" class="bar bar-available" style="width:0%"></div>
           </div>
-          <form id="initStockForm" class="inline-form mt">
-            <input id="initQtyInput" type="number" min="0" value="50" placeholder="Total quantity" required />
-            <button type="submit" class="btn btn-primary">Initialize / Update Stock</button>
+
+          <div class="preset-row mt-sm">
+            <span class="preset-label">Quick qty:</span>
+            <button type="button" class="preset-chip" data-qty="10">10</button>
+            <button type="button" class="preset-chip" data-qty="50">50</button>
+            <button type="button" class="preset-chip" data-qty="100">100</button>
+            <button type="button" class="preset-chip" data-qty="1000">1,000</button>
+          </div>
+
+          <form id="initStockForm" class="inline-form mt-sm">
+            <input id="initQtyInput" type="number" min="0" value="50" placeholder="Total quantity" class="mono" required />
+            <button id="initStockBtn" type="submit" class="btn btn-primary">Update Stock</button>
           </form>
           <div id="invMsg" class="status-msg"></div>
         </section>
 
-        <!-- Flash Sale Simulator -->
-        <section class="card">
+        <!-- Server-Side Flash Sale Simulator -->
+        <section class="glass-card">
           <div class="card-head">
-            <h2>Flash Sale Simulator</h2>
-            <span class="chip">Live Load &amp; Idempotency</span>
+            <div class="head-title">
+              <span class="section-icon icon-amber">
+                <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M13 2 3 14h9l-1 8 10-12h-9l1-8z"/></svg>
+              </span>
+              <h2>Flash Sale Simulator</h2>
+            </div>
+            <span class="status-pill status-cyan">Server-Side Engine</span>
           </div>
-          <p class="muted mb">Spins up isolated test buyers, initializes a fresh SKU, and fires concurrent purchase waves through the real API Gateway.</p>
+          <p class="muted mb">Executes inside Node.js directly on the Docker network so your browser never hangs — even at 500 concurrent buyers.</p>
+
+          <div class="preset-row mb">
+            <span class="preset-label">Presets:</span>
+            <button type="button" class="preset-chip sim-preset" data-b="60" data-s="10" data-u="10">60 vs 10</button>
+            <button type="button" class="preset-chip sim-preset" data-b="200" data-s="25" data-u="15">200 vs 25</button>
+            <button type="button" class="preset-chip sim-preset" data-b="500" data-s="50" data-u="20">500 vs 50</button>
+          </div>
+
           <div class="sim-controls">
-            <label>Buyers<input id="simBuyers" type="number" min="5" max="200" value="60" /></label>
-            <label>Stock<input id="simStock" type="number" min="1" max="100" value="10" /></label>
-            <label>User Pool<input id="simUsers" type="number" min="1" max="25" value="10" /></label>
+            <label>Buyers<input id="simBuyers" type="number" min="5" max="500" value="60" class="mono" /></label>
+            <label>Stock<input id="simStock" type="number" min="1" max="5000" value="10" class="mono" /></label>
+            <label>User Pool<input id="simUsers" type="number" min="1" max="25" value="10" class="mono" /></label>
           </div>
+
           <div class="btn-row mt">
-            <button id="runSimBtn" class="btn btn-primary" type="button">Launch Flash Sale</button>
+            <button id="runSimBtn" class="btn btn-primary btn-shimmer" type="button">Launch Flash Sale</button>
             <button id="runDupBtn" class="btn btn-secondary" type="button">Duplicate Storm (20x)</button>
           </div>
-          <pre id="simOutput" class="console-box">Admin connected. Ready to run simulations.</pre>
+
+          <!-- Smooth running indicator -->
+          <div id="simRunningBar" class="sim-running hidden">
+            <span class="spinner"></span>
+            <span id="simRunningText" class="mono">Running wave server-side...</span>
+            <span id="simTimer" class="mono muted">0.0s</span>
+          </div>
+
+          <!-- Visual Result Board -->
+          <div id="simResultBoard" class="sim-result hidden"></div>
+
+          <details class="raw-json-wrap">
+            <summary>Inspect raw JSON payload</summary>
+            <pre id="simOutput" class="console-box mono">Ready. Launch a simulation to inspect live metrics.</pre>
+          </details>
         </section>
       </div>
 
-      <div class="two-col">
-        <!-- Reconciliation & Durable Totals -->
-        <section class="card">
+      <!-- Row 2: Reconciliation + Live Streams -->
+      <div class="two-col animate-in" style="--delay: 180ms">
+        <section class="glass-card">
           <div class="card-head">
-            <h2>Durable Totals &amp; Redis Reconciliation</h2>
-            <button id="refreshReconBtn" class="btn btn-ghost" type="button">Refresh</button>
+            <div class="head-title">
+              <span class="section-icon icon-purple">
+                <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M21 12a9 9 0 1 1-2.64-6.36"/><path d="M21 3v6h-6"/></svg>
+              </span>
+              <h2>Durable Totals &amp; Reconciliation</h2>
+            </div>
+            <button id="refreshReconBtn" class="btn btn-ghost btn-sm" type="button">Refresh</button>
           </div>
-          <p class="muted mb">Compares durable MongoDB confirmed totals against Redis. If a Redis inventory key is lost, rebuild it safely from MongoDB.</p>
+          <p class="muted mb">Cross-checks durable MongoDB confirmed totals against Redis. Rebuild a missing inventory key safely if Redis data is lost.</p>
+
           <div class="inv-grid">
-            <div class="inv-box"><span>Mongo Confirmed Qty</span><strong id="reconSold">—</strong></div>
-            <div class="inv-box"><span>Outbox Pending</span><strong id="reconOutboxPending">—</strong></div>
-            <div class="inv-box"><span>Order Stream</span><strong id="reconStreamLen">—</strong></div>
-            <div class="inv-box"><span>Payment Stream</span><strong id="reconPayStreamLen">—</strong></div>
+            <div class="metric-tile"><span>Mongo Qty</span><strong id="reconSold" class="mono">—</strong></div>
+            <div class="metric-tile"><span>Outbox Queue</span><strong id="reconOutboxPending" class="mono">—</strong></div>
+            <div class="metric-tile"><span>Order Stream</span><strong id="reconStreamLen" class="mono">—</strong></div>
+            <div class="metric-tile"><span>Pay Stream</span><strong id="reconPayStreamLen" class="mono">—</strong></div>
           </div>
-          <p id="legacyNote" class="muted mt hidden"></p>
+
+          <p id="legacyNote" class="legacy-banner mt-sm hidden"></p>
+
           <form id="reconcileForm" class="inline-form mt">
-            <input id="reconcileTotalInput" type="number" min="0" value="50" placeholder="Original total quantity" required />
-            <button type="submit" class="btn btn-secondary">Reconcile Missing Key</button>
+            <input id="reconcileTotalInput" type="number" min="0" value="50" placeholder="Original total quantity" class="mono" required />
+            <button id="reconcileBtn" type="submit" class="btn btn-secondary">Reconcile Missing Key</button>
           </form>
           <div id="reconMsg" class="status-msg"></div>
         </section>
 
-        <!-- Live Event Stream -->
-        <section class="card">
+        <section class="glass-card">
           <div class="card-head">
-            <h2>Outbox &rarr; Redis Streams Event Feed</h2>
-            <span id="streamKeyBadge" class="chip">ff:events:orders + payments</span>
+            <div class="head-title">
+              <span class="section-icon icon-emerald">
+                <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M4 17l6-6-6-6"/><path d="M12 19h8"/></svg>
+              </span>
+              <h2>Live Event Stream</h2>
+            </div>
+            <span id="streamKeyBadge" class="status-pill status-ok mono">ff:events:orders + payments</span>
           </div>
           <div class="table-wrap">
             <table>
               <thead>
                 <tr>
-                  <th>Type</th>
+                  <th>Event Type</th>
                   <th>Order ID</th>
                   <th>Trace ID</th>
                   <th>Time</th>

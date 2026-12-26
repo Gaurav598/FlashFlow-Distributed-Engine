@@ -2,6 +2,7 @@ import express from "express";
 import cors from "cors";
 import cookieParser from "cookie-parser";
 import { config } from "./config/config.js";
+import { requireRole, verifyJWT } from "./middlewares/auth.middleware.js";
 import { telemetry } from "./utils/metrics.js";
 import authRoutes from "./routes/auth.routes.js";
 import orderRoutes from "./routes/order.routes.js";
@@ -27,6 +28,13 @@ app.use((req, _res, next) => {
 app.use(telemetry.httpObservability);
 app.get("/health/live", (_req, res) => res.status(200).json({ status: "ok" }));
 app.get("/metrics", telemetry.metricsHandler);
+app.get("/api/v1/system/admin-check", verifyJWT, requireRole("admin"), (req, res) => {
+  res.status(200).json({
+    success: true,
+    statusCode: 200,
+    data: { role: req.user.role, sub: String(req.user.sub || req.user._id) },
+  });
+});
 app.get("/api/v1/system/health", async (_req, res) => {
   async function probe(name, baseUrl) {
     const origin = new URL(baseUrl).origin;

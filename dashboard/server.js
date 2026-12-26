@@ -21,6 +21,8 @@ const MIME = {
   ".svg": "image/svg+xml",
 };
 
+let simulationRunning = false;
+
 function sendJson(res, status, payload) {
   res.writeHead(status, {
     "Content-Type": "application/json; charset=utf-8",
@@ -47,6 +49,18 @@ function sumMetric(text, name, labelFilter = {}) {
   return total;
 }
 
+function extractAuthHeaders(req) {
+  const adminToken = req.headers["x-dashboard-admin-token"];
+  const authHeader = adminToken
+    ? `Bearer ${String(adminToken).replace(/^Bearer\s+/i, "").trim()}`
+    : req.headers.authorization;
+  const cookieHeader = req.headers.cookie;
+  const headers = {};
+  if (authHeader) headers.authorization = authHeader;
+  if (cookieHeader && !authHeader) headers.cookie = cookieHeader;
+  return headers;
+}
+
 async function fetchMetrics(url) {
   const controller = new AbortController();
   const timer = setTimeout(() => controller.abort(), 1500);
@@ -60,41 +74,44 @@ async function fetchMetrics(url) {
   }
 }
 
-async function verifyAdminSession(req) {
-  const adminToken = req.headers["x-dashboard-admin-token"];
-  const authHeader = adminToken
-    ? `Bearer ${String(adminToken).replace(/^Bearer\s+/i, "").trim()}`
-    : req.headers.authorization;
-  const cookieHeader = req.headers.cookie;
-
-  if (!authHeader && !cookieHeader) {
-    return { ok: false, status: 401, message: "Admin sign-in required" };
-  }
-
+async function gatewayJson(apiPath, { method = "GET", headers = {}, body, timeoutMs = 8000 } = {}) {
   const controller = new AbortController();
-  const timer = setTimeout(() => controller.abort(), 3000);
+  const timer = setTimeout(() => controller.abort(), timeoutMs);
+  const start = performance.now();
   try {
-    const headers = {};
-    if (authHeader) headers.authorization = authHeader;
-    if (cookieHeader && !authHeader) headers.cookie = cookieHeader;
-    const res = await fetch(`${GATEWAY_ORIGIN}/api/v1/orders/events/stream`, {
-      headers,
+    const res = await fetch(`${GATEWAY_ORIGIN}${apiPath}`, {
+      method,
+      headers: {
+        ...(body !== undefined ? { "Content-Type": "application/json" } : {}),
+        ...headers,
+      },
+      body: body !== undefined ? JSON.stringify(body) : undefined,
       signal: controller.signal,
     });
     const payload = await res.json().catch(() => ({}));
-    if (!res.ok) {
-      return {
-        ok: false,
-        status: res.status === 403 ? 403 : 401,
-        message: payload?.message || "Admin authentication required",
-      };
-    }
-    return { ok: true, snapshot: payload?.data || null };
-  } catch {
-    return { ok: false, status: 503, message: "API Gateway unreachable" };
+    return { status: res.status, payload, latencyMs: performance.now() - start, ok: res.ok };
+  } catch (error) {
+    return { status: 503, payload: { message: error.message }, latencyMs: performance.now() - start, ok: false };
   } finally {
     clearTimeout(timer);
   }
+}
+
+// Fast zero-DB stateless JWT + role="admin" check via api-gateway.
+async function verifyAdminSession(req) {
+  const headers = extractAuthHeaders(req);
+  if (!headers.authorization && !headers.cookie) {
+    return { ok: false, status: 401, message: "Admin sign-in required" };
+  }
+  const result = await gatewayJson("/api/v1/system/admin-check", { headers, timeoutMs: 2500 });
+  if (!result.ok) {
+    return {
+      ok: false,
+      status: result.status === 403 ? 403 : result.status === 503 ? 503 : 401,
+      message: result.payload?.message || "Admin authentication required",
+    };
+  }
+  return { ok: true, authHeaders: headers, user: result.payload?.data };
 }
 
 async function handleTelemetry(req, res) {
@@ -103,14 +120,15 @@ async function handleTelemetry(req, res) {
     return sendJson(res, auth.status, { success: false, statusCode: auth.status, message: auth.message });
   }
 
-  const [gw, authMetrics, order, stock] = await Promise.all([
+  const [streamRes, gw, authMetrics, order, stock] = await Promise.all([
+    gatewayJson("/api/v1/orders/events/stream", { headers: auth.authHeaders, timeoutMs: 5000 }),
     fetchMetrics(GATEWAY_ORIGIN),
     fetchMetrics(AUTH_ORIGIN),
     fetchMetrics(ORDER_ORIGIN),
     fetchMetrics(STOCK_ORIGIN),
   ]);
 
-  const snap = auth.snapshot || {};
+  const snap = streamRes.ok ? (streamRes.payload?.data || {}) : {};
   const durableOrders = snap.orderCounts || {};
   const durablePayments = snap.paymentCounts || {};
   const durableOutbox = snap.outboxCounts || {};
@@ -153,6 +171,209 @@ async function readBody(req) {
     chunks.push(chunk);
   }
   return chunks.length ? Buffer.concat(chunks) : undefined;
+}
+
+async function runPool(items, concurrency, worker) {
+  const results = new Array(items.length);
+  let cursor = 0;
+  async function next() {
+    while (cursor < items.length) {
+      const idx = cursor;
+      cursor += 1;
+      results[idx] = await worker(items[idx], idx);
+    }
+  }
+  const runners = Array.from({ length: Math.min(concurrency, items.length) }, () => next());
+  await Promise.all(runners);
+  return results;
+}
+
+function percentile(sorted, p) {
+  if (!sorted.length) return 0;
+  const idx = Math.min(sorted.length - 1, Math.max(0, Math.ceil((p / 100) * sorted.length) - 1));
+  return Number(sorted[idx].toFixed(1));
+}
+
+async function provisionBuyers(count, runId) {
+  const password = "sim-buyer-password-123";
+  const indices = Array.from({ length: count }, (_, i) => i);
+  const tokens = await runPool(indices, 5, async (i) => {
+    const email = `sim-${runId}-${i}@flashflow.local`;
+    const username = `sim_${runId}_${i}`;
+    await gatewayJson("/api/v1/auth/register", {
+      method: "POST",
+      body: { email, username, password },
+    });
+    const login = await gatewayJson("/api/v1/auth/login", {
+      method: "POST",
+      body: { email, password },
+    });
+    return login.ok ? login.payload?.data?.accessToken : null;
+  });
+  return tokens.filter(Boolean);
+}
+
+async function handleSimulateFlashSale(req, res) {
+  const auth = await verifyAdminSession(req);
+  if (!auth.ok) {
+    return sendJson(res, auth.status, { success: false, statusCode: auth.status, message: auth.message });
+  }
+  if (simulationRunning) {
+    return sendJson(res, 409, { success: false, message: "A simulation is already running. Please wait." });
+  }
+
+  let body = {};
+  try {
+    const raw = await readBody(req);
+    body = raw ? JSON.parse(raw.toString("utf8")) : {};
+  } catch {
+    return sendJson(res, 400, { success: false, message: "Invalid JSON body" });
+  }
+
+  const buyers = Math.min(500, Math.max(5, Math.floor(Number(body.buyers) || 60)));
+  const stock = Math.min(5000, Math.max(1, Math.floor(Number(body.stock) || 10)));
+  const userPool = Math.min(25, Math.max(1, Math.floor(Number(body.userPool) || 10)));
+
+  simulationRunning = true;
+  try {
+    const runId = Date.now();
+    const productId = `flash-${runId}`;
+
+    const init = await gatewayJson(`/api/v1/stock/products/${productId}`, {
+      method: "PUT",
+      headers: auth.authHeaders,
+      body: { quantity: stock },
+    });
+    if (!init.ok) {
+      return sendJson(res, init.status, { success: false, message: init.payload?.message || "Failed to initialize stock" });
+    }
+
+    const tokens = await provisionBuyers(userPool, runId);
+    if (!tokens.length) {
+      return sendJson(res, 500, { success: false, message: "Could not provision simulation buyers" });
+    }
+
+    const jobs = Array.from({ length: buyers }, (_, i) => i);
+    const waveStart = performance.now();
+    const results = await runPool(jobs, 40, (i) =>
+      gatewayJson("/api/v1/orders", {
+        method: "POST",
+        headers: {
+          authorization: `Bearer ${tokens[i % tokens.length]}`,
+          "idempotency-key": `sim-${runId}-${i}`,
+        },
+        body: { productId, quantity: 1 },
+        timeoutMs: 10_000,
+      }),
+    );
+    const durationMs = Math.max(1, Math.round(performance.now() - waveStart));
+
+    const counts = { confirmed: 0, rejected: 0, rateLimited: 0, pending: 0, unexpected: 0 };
+    const latencies = [];
+    for (const r of results) {
+      latencies.push(r.latencyMs);
+      if (r.status === 429) counts.rateLimited += 1;
+      else if (r.payload?.data?.status === "confirmed") counts.confirmed += 1;
+      else if (r.payload?.data?.status === "rejected") counts.rejected += 1;
+      else if (r.status === 202) counts.pending += 1;
+      else counts.unexpected += 1;
+    }
+    latencies.sort((a, b) => a - b);
+
+    const inv = await gatewayJson(`/api/v1/stock/products/${productId}`, { headers: auth.authHeaders });
+    const d = inv.payload?.data;
+    const invariantOk = Boolean(d && d.initial === d.available + d.reserved + d.sold && d.sold <= stock);
+
+    return sendJson(res, 200, {
+      success: true,
+      data: {
+        mode: "flash-sale",
+        productId,
+        buyers,
+        stock,
+        userPool: tokens.length,
+        durationMs,
+        rps: Number(((buyers / durationMs) * 1000).toFixed(1)),
+        latency: {
+          avgMs: Number((latencies.reduce((a, b) => a + b, 0) / latencies.length).toFixed(1)),
+          p50Ms: percentile(latencies, 50),
+          p95Ms: percentile(latencies, 95),
+          maxMs: Number((latencies[latencies.length - 1] || 0).toFixed(1)),
+        },
+        counts,
+        finalInventory: d ? { initial: d.initial, available: d.available, reserved: d.reserved, sold: d.sold } : null,
+        zeroOversellInvariant: invariantOk ? "PASS" : "FAIL",
+      },
+    });
+  } finally {
+    simulationRunning = false;
+  }
+}
+
+async function handleSimulateDuplicates(req, res) {
+  const auth = await verifyAdminSession(req);
+  if (!auth.ok) {
+    return sendJson(res, auth.status, { success: false, statusCode: auth.status, message: auth.message });
+  }
+  if (simulationRunning) {
+    return sendJson(res, 409, { success: false, message: "A simulation is already running. Please wait." });
+  }
+
+  simulationRunning = true;
+  try {
+    const runId = Date.now();
+    const productId = `dup-${runId}`;
+    await gatewayJson(`/api/v1/stock/products/${productId}`, {
+      method: "PUT",
+      headers: auth.authHeaders,
+      body: { quantity: 5 },
+    });
+
+    const [token] = await provisionBuyers(1, runId);
+    if (!token) {
+      return sendJson(res, 500, { success: false, message: "Could not provision buyer" });
+    }
+
+    const key = `dup-storm-${runId}`;
+    const waveStart = performance.now();
+    const results = await Promise.all(
+      Array.from({ length: 20 }, () =>
+        gatewayJson("/api/v1/orders", {
+          method: "POST",
+          headers: { authorization: `Bearer ${token}`, "idempotency-key": key },
+          body: { productId, quantity: 1 },
+          timeoutMs: 10_000,
+        }),
+      ),
+    );
+    const durationMs = Math.max(1, Math.round(performance.now() - waveStart));
+
+    const orderIds = [...new Set(results.map((r) => r.payload?.data?.id).filter(Boolean))];
+    const httpStatuses = results.reduce((acc, r) => {
+      acc[r.status] = (acc[r.status] || 0) + 1;
+      return acc;
+    }, {});
+    const inv = await gatewayJson(`/api/v1/stock/products/${productId}`, { headers: auth.authHeaders });
+    const d = inv.payload?.data;
+    const passed = orderIds.length === 1 && d?.sold === 1;
+
+    return sendJson(res, 200, {
+      success: true,
+      data: {
+        mode: "duplicate-storm",
+        productId,
+        durationMs,
+        requestsSent: 20,
+        uniqueOrderIds: orderIds,
+        httpStatuses,
+        soldUnits: d?.sold ?? 0,
+        finalInventory: d ? { initial: d.initial, available: d.available, reserved: d.reserved, sold: d.sold } : null,
+        idempotencyCheck: passed ? "PASS" : "FAIL",
+      },
+    });
+  } finally {
+    simulationRunning = false;
+  }
 }
 
 async function proxyApi(req, res) {
@@ -223,18 +444,16 @@ async function serveStatic(req, res) {
 
 const server = http.createServer(async (req, res) => {
   const cleanUrl = (req.url || "/").split("?")[0];
-  if (cleanUrl === "/health/live") {
-    return sendJson(res, 200, { status: "ok" });
+  if (cleanUrl === "/health/live") return sendJson(res, 200, { status: "ok" });
+  if (cleanUrl === "/dashboard/telemetry") return handleTelemetry(req, res);
+  if (cleanUrl === "/dashboard/simulate/flash-sale" && req.method === "POST") {
+    return handleSimulateFlashSale(req, res);
   }
-  if (cleanUrl === "/dashboard/telemetry") {
-    await handleTelemetry(req, res);
-    return;
+  if (cleanUrl === "/dashboard/simulate/duplicate-storm" && req.method === "POST") {
+    return handleSimulateDuplicates(req, res);
   }
-  if (cleanUrl.startsWith("/api/")) {
-    await proxyApi(req, res);
-    return;
-  }
-  await serveStatic(req, res);
+  if (cleanUrl.startsWith("/api/")) return proxyApi(req, res);
+  return serveStatic(req, res);
 });
 
 server.listen(PORT, () => {

@@ -2,6 +2,8 @@ const state = {
   adminToken: sessionStorage.getItem("ff_admin_token") || "",
   productId: "phone-1",
   pollTimer: null,
+  pollingInFlight: false,
+  simTimer: null,
 };
 
 const $ = (id) => document.getElementById(id);
@@ -13,6 +15,24 @@ function esc(value) {
     .replaceAll(">", "&gt;")
     .replaceAll('"', "&quot;")
     .replaceAll("'", "&#39;");
+}
+
+function toast(message, kind = "ok") {
+  const el = document.createElement("div");
+  el.className = `toast toast-${kind}`;
+  el.textContent = message;
+  $("toastStack").appendChild(el);
+  setTimeout(() => {
+    el.style.opacity = "0";
+    el.style.transform = "translateY(8px)";
+    setTimeout(() => el.remove(), 220);
+  }, 2800);
+}
+
+function setMetricText(id, value) {
+  const el = $(id);
+  const formatted = typeof value === "number" ? value.toLocaleString() : String(value);
+  if (el.textContent !== formatted) el.textContent = formatted;
 }
 
 function clearWorkspaceUI() {
@@ -30,7 +50,9 @@ function clearWorkspaceUI() {
   $("invMsg").textContent = "";
   $("reconMsg").textContent = "";
   $("legacyNote").classList.add("hidden");
-  $("simOutput").textContent = "Admin connected. Ready to run simulations.";
+  $("simResultBoard").classList.add("hidden");
+  $("simResultBoard").innerHTML = "";
+  $("simOutput").textContent = "Ready. Launch a simulation to inspect live metrics.";
 }
 
 function stopPolling() {
@@ -64,21 +86,17 @@ function updateAuthUI() {
   $("signOutBtn").classList.toggle("hidden", !signedIn);
   $("grafanaLink").classList.toggle("hidden", !signedIn);
   $("prometheusLink").classList.toggle("hidden", !signedIn);
-  const badge = $("authStatus");
-  badge.textContent = signedIn ? "Admin Connected" : "Locked";
-  badge.className = `chip ${signedIn ? "chip-ok" : "chip-warn"}`;
-  if (signedIn && $("simOutput").textContent.includes("Sign in")) {
-    $("simOutput").textContent = "Admin connected. Ready to run simulations.";
-  }
+  const pill = $("livePulse");
+  pill.className = `status-pill ${signedIn ? "status-ok" : "status-locked"}`;
+  $("authStatus").textContent = signedIn ? "Admin Live" : "Locked";
 }
 
-async function api(path, { method = "GET", token = state.adminToken, body, headers = {}, includeAdminHeader = false } = {}) {
+async function api(path, { method = "GET", token = state.adminToken, body, headers = {} } = {}) {
   const res = await fetch(path, {
     method,
     headers: {
       ...(body !== undefined ? { "Content-Type": "application/json" } : {}),
       ...(token ? { Authorization: `Bearer ${token}` } : {}),
-      ...(includeAdminHeader && state.adminToken ? { "X-Dashboard-Admin-Token": state.adminToken } : {}),
       ...headers,
     },
     body: body !== undefined ? JSON.stringify(body) : undefined,
@@ -88,48 +106,48 @@ async function api(path, { method = "GET", token = state.adminToken, body, heade
 }
 
 async function refreshHealth() {
-  if (!state.adminToken) return;
   const { status, payload } = await api("/api/v1/system/health");
   if (status === 401 || status === 403) {
     forceSignOut("Session expired or unauthorized. Please sign in as admin.");
-    return;
+    return false;
   }
   const data = payload?.data;
-  if (!data) return;
+  if (!data) return true;
   const all = [data.gateway, ...(data.services || [])];
   $("healthGrid").innerHTML = all.map((svc) => `
     <div class="health-item">
       <div><span class="dot ${svc.ok ? "dot-ok" : "dot-err"}"></span><strong>${esc(svc.name)}</strong></div>
-      <span class="muted">${svc.ok ? `${esc(svc.latencyMs)} ms` : "DOWN"}</span>
+      <span class="lat-pill mono">${svc.ok ? `${esc(svc.latencyMs)} ms` : "DOWN"}</span>
     </div>
   `).join("");
-  $("lastRefresh").textContent = `Updated ${new Date().toLocaleTimeString()}`;
+  $("lastRefresh").textContent = `Live · ${new Date().toLocaleTimeString()}`;
+  return true;
 }
 
 async function refreshTelemetryAndEvents() {
-  if (!state.adminToken) return;
   const { status, payload } = await api("/dashboard/telemetry");
   if (status === 401 || status === 403) {
     forceSignOut("Session expired or unauthorized. Please sign in as admin.");
-    return;
+    return false;
   }
   const d = payload?.data;
-  if (!d) return;
+  if (!d) return true;
 
-  $("kpiConfirmed").textContent = d.ordersConfirmed;
-  $("kpiRejected").textContent = d.ordersRejected;
-  $("kpiPayments").textContent = d.paymentsCaptured;
-  $("kpiPaymentsPending").textContent = d.paymentsPending;
-  $("kpiOutbox").textContent = d.outboxPublished;
-  $("kpiRateLimited").textContent = d.admissionEnabled ? d.admissionRejected : `${d.admissionRejected} (Off)`;
+  setMetricText("kpiConfirmed", d.ordersConfirmed);
+  setMetricText("kpiRejected", d.ordersRejected);
+  setMetricText("kpiPayments", d.paymentsCaptured);
+  setMetricText("kpiPaymentsPending", d.paymentsPending);
+  setMetricText("kpiOutbox", d.outboxPublished);
+  setMetricText("kpiRateLimited", d.admissionRejected);
+  $("admissionBadge").textContent = d.admissionEnabled ? "ON" : "OFF";
 
-  $("reconOutboxPending").textContent = d.outboxPending;
-  $("reconStreamLen").textContent = d.streamLength;
-  $("reconPayStreamLen").textContent = d.paymentStreamLength;
+  setMetricText("reconOutboxPending", d.outboxPending);
+  setMetricText("reconStreamLen", d.streamLength);
+  setMetricText("reconPayStreamLen", d.paymentStreamLength);
   $("streamKeyBadge").textContent = `${d.streamKey} + payments`;
 
   if (d.legacyConfirmed > 0) {
-    $("legacyNote").textContent = `Note: ${d.legacyConfirmed.toLocaleString()} pre-upgrade legacy confirmed orders are preserved in MongoDB (no paymentStatus field).`;
+    $("legacyNote").textContent = `${d.legacyConfirmed.toLocaleString()} pre-upgrade legacy confirmed orders preserved in MongoDB (no paymentStatus field).`;
     $("legacyNote").classList.remove("hidden");
   } else {
     $("legacyNote").classList.add("hidden");
@@ -140,24 +158,26 @@ async function refreshTelemetryAndEvents() {
     ? rows.map((e) => {
         const type = String(e.type || "");
         const cls = type.includes("captured") || type.includes("confirmed")
-          ? "chip-ok"
+          ? "ev-ok"
           : type.includes("rejected") || type.includes("failed")
-            ? "chip-err"
-            : "chip-warn";
+            ? "ev-err"
+            : "ev-warn";
+        const orderId = String(e.aggregateId || "");
+        const traceId = String(e.traceId || "");
         return `
           <tr>
-            <td><span class="chip ${cls}">${esc(type)}</span></td>
-            <td><code>${esc(String(e.aggregateId || "").slice(-10))}</code></td>
-            <td><code>${esc(String(e.traceId || "—").slice(0, 12))}</code></td>
-            <td class="muted">${e.emittedAt ? esc(new Date(e.emittedAt).toLocaleTimeString()) : "—"}</td>
+            <td><span class="ev-chip ${cls}">${esc(type)}</span></td>
+            <td><button class="copy-btn" data-copy="${esc(orderId)}" title="Copy full Order ID"><code>${esc(orderId.slice(-10) || "—")}</code></button></td>
+            <td><button class="copy-btn" data-copy="${esc(traceId)}" title="Copy Trace ID"><code>${esc(traceId.slice(0, 12) || "—")}</code></button></td>
+            <td class="muted mono">${e.emittedAt ? esc(new Date(e.emittedAt).toLocaleTimeString()) : "—"}</td>
           </tr>
         `;
       }).join("")
     : '<tr><td colspan="4" class="muted">No events published yet.</td></tr>';
+  return true;
 }
 
 async function refreshInventoryAndRecon() {
-  if (!state.adminToken) return;
   const pid = encodeURIComponent(state.productId);
   const [invRes, reconRes] = await Promise.all([
     api(`/api/v1/stock/products/${pid}`),
@@ -165,11 +185,11 @@ async function refreshInventoryAndRecon() {
   ]);
   if (invRes.status === 401 || invRes.status === 403 || reconRes.status === 401 || reconRes.status === 403) {
     forceSignOut("Session expired or unauthorized. Please sign in as admin.");
-    return;
+    return false;
   }
 
   if (reconRes.status === 200 && reconRes.payload?.data) {
-    $("reconSold").textContent = reconRes.payload.data.confirmedSoldQuantity;
+    setMetricText("reconSold", reconRes.payload.data.confirmedSoldQuantity);
   }
 
   const badge = $("invariantBadge");
@@ -182,64 +202,132 @@ async function refreshInventoryAndRecon() {
     $("barReserved").style.width = "0%";
     $("barAvailable").style.width = "0%";
     badge.textContent = invRes.status === 404 ? "Missing in Redis" : `HTTP ${invRes.status}`;
-    badge.className = "chip chip-warn";
-    return;
+    badge.className = "status-pill status-locked";
+    return true;
   }
 
   const { initial, available, reserved, sold } = invRes.payload.data;
-  $("invInitial").textContent = initial;
-  $("invAvailable").textContent = available;
-  $("invReserved").textContent = reserved;
-  $("invSold").textContent = sold;
+  setMetricText("invInitial", initial);
+  setMetricText("invAvailable", available);
+  setMetricText("invReserved", reserved);
+  setMetricText("invSold", sold);
   const total = Math.max(1, initial);
   $("barSold").style.width = `${(sold / total) * 100}%`;
   $("barReserved").style.width = `${(reserved / total) * 100}%`;
   $("barAvailable").style.width = `${(available / total) * 100}%`;
 
   const holds = initial === available + reserved + sold && available >= 0 && reserved >= 0 && sold >= 0;
-  badge.textContent = holds ? "Invariant OK" : "INVARIANT VIOLATED";
-  badge.className = `chip ${holds ? "chip-ok" : "chip-err"}`;
+  badge.textContent = holds ? "Invariant OK" : "VIOLATED";
+  badge.className = `status-pill ${holds ? "status-ok" : "status-err"}`;
+  return true;
 }
 
+// Guard prevents overlapping polls from ever queueing behind slow requests.
 async function refreshAll() {
-  if (!state.adminToken) return;
-  await Promise.all([refreshHealth(), refreshTelemetryAndEvents(), refreshInventoryAndRecon()]);
+  if (!state.adminToken || state.pollingInFlight) return;
+  state.pollingInFlight = true;
+  try {
+    await Promise.all([refreshHealth(), refreshTelemetryAndEvents(), refreshInventoryAndRecon()]);
+  } finally {
+    state.pollingInFlight = false;
+  }
 }
 
-$("loginForm").addEventListener("submit", async (e) => {
-  e.preventDefault();
-  $("loginError").classList.add("hidden");
-  const email = $("adminEmail").value.trim();
-  const password = $("adminPassword").value;
-  const { status, payload } = await api("/api/v1/auth/login", {
-    method: "POST",
-    token: "",
-    body: { email, password },
-  });
-  if (status !== 200 || !payload?.data?.accessToken) {
-    $("loginError").textContent = payload?.message || `Login failed (${status})`;
-    $("loginError").classList.remove("hidden");
-    return;
+// Click-to-copy delegation for Event Feed IDs
+$("eventsBody").addEventListener("click", async (e) => {
+  const btn = e.target.closest(".copy-btn");
+  if (!btn?.dataset.copy) return;
+  try {
+    await navigator.clipboard.writeText(btn.dataset.copy);
+    toast(`Copied ${btn.dataset.copy.slice(0, 14)}…`);
+  } catch {
+    toast("Clipboard unavailable", "err");
   }
-  const role = payload?.data?.user?.role;
-  if (role !== "admin") {
-    $("loginError").textContent = "Administrator account required for this control plane.";
-    $("loginError").classList.remove("hidden");
-    return;
-  }
-  state.adminToken = payload.data.accessToken;
-  sessionStorage.setItem("ff_admin_token", state.adminToken);
-  $("adminPassword").value = "";
-  updateAuthUI();
-  await refreshAll();
-  startPolling();
 });
 
-$("signOutBtn").addEventListener("click", () => forceSignOut());
+// Password visibility toggle
+$("togglePwdBtn").addEventListener("click", () => {
+  const input = $("adminPassword");
+  const isPwd = input.type === "password";
+  input.type = isPwd ? "text" : "password";
+});
+
+// Quick stock presets
+document.querySelectorAll(".preset-chip[data-qty]").forEach((btn) => {
+  btn.addEventListener("click", () => {
+    $("initQtyInput").value = btn.dataset.qty;
+  });
+});
+
+// Quick simulator presets
+document.querySelectorAll(".sim-preset").forEach((btn) => {
+  btn.addEventListener("click", () => {
+    $("simBuyers").value = btn.dataset.b;
+    $("simStock").value = btn.dataset.s;
+    $("simUsers").value = btn.dataset.u;
+  });
+});
+
+// Sign In
+$("loginForm").addEventListener("submit", async (e) => {
+  e.preventDefault();
+  const errBox = $("loginError");
+  const submitBtn = $("loginSubmitBtn");
+  const label = submitBtn.querySelector(".btn-label");
+  const spinner = submitBtn.querySelector(".spinner");
+  const arrow = submitBtn.querySelector(".btn-arrow");
+
+  errBox.classList.add("hidden");
+  submitBtn.disabled = true;
+  label.textContent = "Authenticating…";
+  spinner.classList.remove("hidden");
+  arrow.classList.add("hidden");
+
+  try {
+    const email = $("adminEmail").value.trim();
+    const password = $("adminPassword").value;
+    const { status, payload } = await api("/api/v1/auth/login", {
+      method: "POST",
+      token: "",
+      body: { email, password },
+    });
+    if (status !== 200 || !payload?.data?.accessToken) {
+      errBox.textContent = payload?.message || `Sign-in failed (HTTP ${status})`;
+      errBox.classList.remove("hidden");
+      $("loginCard").classList.remove("shake");
+      void $("loginCard").offsetWidth;
+      $("loginCard").classList.add("shake");
+      return;
+    }
+    if (payload?.data?.user?.role !== "admin") {
+      errBox.textContent = "Administrator role required to access this control plane.";
+      errBox.classList.remove("hidden");
+      return;
+    }
+    state.adminToken = payload.data.accessToken;
+    sessionStorage.setItem("ff_admin_token", state.adminToken);
+    $("adminPassword").value = "";
+    updateAuthUI();
+    toast("Welcome back — control plane unlocked");
+    await refreshAll();
+    startPolling();
+  } finally {
+    submitBtn.disabled = false;
+    label.textContent = "Unlock Control Plane";
+    spinner.classList.add("hidden");
+    arrow.classList.remove("hidden");
+  }
+});
+
+$("signOutBtn").addEventListener("click", () => {
+  forceSignOut();
+  toast("Signed out securely");
+});
 
 $("loadProductBtn").addEventListener("click", async () => {
   state.productId = $("productIdInput").value.trim() || "phone-1";
   await refreshInventoryAndRecon();
+  toast(`Inspecting ${state.productId}`);
 });
 
 $("initStockForm").addEventListener("submit", async (e) => {
@@ -251,9 +339,13 @@ $("initStockForm").addEventListener("submit", async (e) => {
     method: "PUT",
     body: { quantity },
   });
-  $("invMsg").textContent = status === 200
-    ? `Initialized ${state.productId} to ${quantity} units.`
-    : `Error (${status}): ${payload?.message || "failed"}`;
+  if (status === 200) {
+    $("invMsg").textContent = `Updated ${state.productId} → ${quantity.toLocaleString()} units.`;
+    toast(`Stock updated to ${quantity.toLocaleString()}`);
+  } else {
+    $("invMsg").textContent = `Error (${status}): ${payload?.message || "failed"}`;
+    toast(payload?.message || "Stock update failed", "err");
+  }
   await refreshInventoryAndRecon();
 });
 
@@ -265,126 +357,132 @@ $("reconcileForm").addEventListener("submit", async (e) => {
     method: "POST",
     body: { totalQuantity },
   });
-  $("reconMsg").textContent = status === 200
-    ? `Reconciled ${state.productId}: available=${payload.data.available}, sold=${payload.data.sold}.`
-    : `Rejected (${status}): ${payload?.message || "failed"}`;
+  if (status === 200) {
+    $("reconMsg").textContent = `Reconciled: available=${payload.data.available}, sold=${payload.data.sold}.`;
+    toast("Redis key reconciled from MongoDB");
+  } else {
+    $("reconMsg").textContent = `Rejected (${status}): ${payload?.message || "failed"}`;
+    toast(payload?.message || "Reconciliation rejected", "err");
+  }
   await Promise.all([refreshInventoryAndRecon(), refreshTelemetryAndEvents()]);
 });
 
-$("refreshReconBtn").addEventListener("click", refreshAll);
+$("refreshReconBtn").addEventListener("click", () => {
+  refreshAll();
+  toast("Telemetry refreshed");
+});
 
-async function createBuyerTokens(count, runId) {
-  const password = "sim-buyer-password-123";
-  const tokens = [];
-  for (let i = 0; i < count; i += 1) {
-    const email = `sim-${runId}-${i}@flashflow.local`;
-    const username = `sim_${runId}_${i}`;
-    await api("/api/v1/auth/register", {
-      method: "POST",
-      token: state.adminToken,
-      body: { email, username, password },
-    });
-    const login = await api("/api/v1/auth/login", {
-      method: "POST",
-      token: "",
-      body: { email, password },
-    });
-    if (login.status === 200) tokens.push(login.payload.data.accessToken);
+function setSimRunning(running, text = "Running wave server-side…") {
+  $("runSimBtn").disabled = running;
+  $("runDupBtn").disabled = running;
+  $("simRunningBar").classList.toggle("hidden", !running);
+  $("simRunningText").textContent = text;
+  if (running) {
+    const start = performance.now();
+    $("simTimer").textContent = "0.0s";
+    state.simTimer = setInterval(() => {
+      $("simTimer").textContent = `${((performance.now() - start) / 1000).toFixed(1)}s`;
+    }, 100);
+  } else if (state.simTimer) {
+    clearInterval(state.simTimer);
+    state.simTimer = null;
   }
-  return tokens;
 }
 
+function renderFlashResult(d) {
+  const pass = d.zeroOversellInvariant === "PASS";
+  $("simResultBoard").classList.remove("hidden");
+  $("simResultBoard").innerHTML = `
+    <div class="sim-res-head">
+      <strong class="mono">${esc(d.productId)}</strong>
+      <span class="status-pill ${pass ? "status-ok" : "status-err"}">${pass ? "ZERO OVERSELL PASS" : "CHECK INVARIANT"}</span>
+    </div>
+    <div class="sim-stats-grid">
+      <div class="sim-stat"><span>Confirmed</span><strong class="mono" style="color:var(--green-bright)">${esc(d.counts.confirmed)}</strong></div>
+      <div class="sim-stat"><span>Rejected</span><strong class="mono" style="color:var(--amber)">${esc(d.counts.rejected)}</strong></div>
+      <div class="sim-stat"><span>Pending</span><strong class="mono" style="color:var(--cyan)">${esc(d.counts.pending)}</strong></div>
+      <div class="sim-stat"><span>Errors</span><strong class="mono" style="color:${d.counts.unexpected ? "var(--rose)" : "var(--text-soft)"}">${esc(d.counts.unexpected)}</strong></div>
+      <div class="sim-stat"><span>RPS</span><strong class="mono">${esc(d.rps)}</strong></div>
+      <div class="sim-stat"><span>p50</span><strong class="mono">${esc(d.latency.p50Ms)}ms</strong></div>
+      <div class="sim-stat"><span>p95</span><strong class="mono">${esc(d.latency.p95Ms)}ms</strong></div>
+      <div class="sim-stat"><span>Duration</span><strong class="mono">${esc(d.durationMs)}ms</strong></div>
+    </div>
+  `;
+  $("simOutput").textContent = JSON.stringify(d, null, 2);
+}
+
+function renderDupResult(d) {
+  const pass = d.idempotencyCheck === "PASS";
+  $("simResultBoard").classList.remove("hidden");
+  $("simResultBoard").innerHTML = `
+    <div class="sim-res-head">
+      <strong class="mono">${esc(d.productId)}</strong>
+      <span class="status-pill ${pass ? "status-ok" : "status-err"}">${pass ? "IDEMPOTENCY PASS" : "CHECK RESULT"}</span>
+    </div>
+    <div class="sim-stats-grid">
+      <div class="sim-stat"><span>Sent</span><strong class="mono">${esc(d.requestsSent)}</strong></div>
+      <div class="sim-stat"><span>Unique Orders</span><strong class="mono" style="color:var(--green-bright)">${esc(d.uniqueOrderIds.length)}</strong></div>
+      <div class="sim-stat"><span>Units Sold</span><strong class="mono" style="color:var(--cyan)">${esc(d.soldUnits)}</strong></div>
+      <div class="sim-stat"><span>Duration</span><strong class="mono">${esc(d.durationMs)}ms</strong></div>
+    </div>
+  `;
+  $("simOutput").textContent = JSON.stringify(d, null, 2);
+}
+
+// Single-request server-side Flash Sale simulation (never freezes Chrome!)
 $("runSimBtn").addEventListener("click", async () => {
   if (!state.adminToken) return;
   const buyers = Number($("simBuyers").value) || 60;
   const stock = Number($("simStock").value) || 10;
-  const userPool = Math.max(1, Math.min(25, Number($("simUsers").value) || 10));
-  const out = $("simOutput");
-  $("runSimBtn").disabled = true;
+  const userPool = Number($("simUsers").value) || 10;
+
+  setSimRunning(true, `Running ${buyers} buyers vs ${stock} stock server-side…`);
   try {
-    const runId = Date.now();
-    const simProduct = `flash-${runId}`;
-    state.productId = simProduct;
-    $("productIdInput").value = simProduct;
-    out.textContent = `1/3 Initializing ${simProduct} with ${stock} units...`;
-    await api(`/api/v1/stock/products/${simProduct}`, { method: "PUT", body: { quantity: stock } });
-
-    out.textContent += `\n2/3 Provisioning ${userPool} buyer accounts...`;
-    const tokens = await createBuyerTokens(userPool, runId);
-
-    out.textContent += `\n3/3 Launching ${buyers} concurrent purchase requests...`;
-    const t0 = performance.now();
-    const results = await Promise.all(Array.from({ length: buyers }, (_, i) => api("/api/v1/orders", {
+    const { status, payload } = await api("/dashboard/simulate/flash-sale", {
       method: "POST",
-      token: tokens[i % tokens.length],
-      includeAdminHeader: true,
-      headers: { "Idempotency-Key": `sim-${runId}-${i}` },
-      body: { productId: simProduct, quantity: 1 },
-    })));
-    const elapsedMs = Math.round(performance.now() - t0);
-
-    const counts = { confirmed: 0, rejected: 0, rateLimited: 0, pending: 0, unexpected: 0 };
-    for (const r of results) {
-      if (r.status === 429) counts.rateLimited += 1;
-      else if (r.payload?.data?.status === "confirmed") counts.confirmed += 1;
-      else if (r.payload?.data?.status === "rejected") counts.rejected += 1;
-      else if (r.status === 202) counts.pending += 1;
-      else counts.unexpected += 1;
+      body: { buyers, stock, userPool },
+    });
+    if (status === 401 || status === 403) {
+      forceSignOut("Session expired. Please sign in again.");
+      return;
     }
-
-    const inv = await api(`/api/v1/stock/products/${simProduct}`);
-    const d = inv.payload?.data;
-    const invariantOk = d && d.initial === d.available + d.reserved + d.sold && d.sold <= stock;
-
-    out.textContent = JSON.stringify({
-      productId: simProduct,
-      durationMs: elapsedMs,
-      counts,
-      finalInventory: d ? { initial: d.initial, available: d.available, reserved: d.reserved, sold: d.sold } : null,
-      zeroOversellInvariant: invariantOk ? "PASS" : "FAIL",
-    }, null, 2);
+    if (status !== 200 || !payload?.data) {
+      toast(payload?.message || `Simulation failed (${status})`, "err");
+      return;
+    }
+    state.productId = payload.data.productId;
+    $("productIdInput").value = payload.data.productId;
+    renderFlashResult(payload.data);
+    toast(`Flash sale done — ${payload.data.counts.confirmed} sold (${payload.data.rps} RPS)`);
     await refreshAll();
   } finally {
-    $("runSimBtn").disabled = false;
+    setSimRunning(false);
   }
 });
 
+// Single-request server-side Duplicate Storm simulation
 $("runDupBtn").addEventListener("click", async () => {
   if (!state.adminToken) return;
-  const out = $("simOutput");
-  $("runDupBtn").disabled = true;
+  setSimRunning(true, "Firing 20x duplicate Idempotency-Key storm server-side…");
   try {
-    const runId = Date.now();
-    const dupProduct = `dup-${runId}`;
-    state.productId = dupProduct;
-    $("productIdInput").value = dupProduct;
-    await api(`/api/v1/stock/products/${dupProduct}`, { method: "PUT", body: { quantity: 5 } });
-    const [token] = await createBuyerTokens(1, runId);
-    const key = `dup-storm-${runId}`;
-    const results = await Promise.all(Array.from({ length: 20 }, () => api("/api/v1/orders", {
+    const { status, payload } = await api("/dashboard/simulate/duplicate-storm", {
       method: "POST",
-      token,
-      includeAdminHeader: true,
-      headers: { "Idempotency-Key": key },
-      body: { productId: dupProduct, quantity: 1 },
-    })));
-    const orderIds = [...new Set(results.map((r) => r.payload?.data?.id).filter(Boolean))];
-    const statuses = results.reduce((acc, r) => {
-      acc[r.status] = (acc[r.status] || 0) + 1;
-      return acc;
-    }, {});
-    const inv = await api(`/api/v1/stock/products/${dupProduct}`);
-    out.textContent = JSON.stringify({
-      productId: dupProduct,
-      requestsSent: 20,
-      uniqueOrderIds: orderIds,
-      httpStatuses: statuses,
-      soldUnits: inv.payload?.data?.sold,
-      idempotencyCheck: orderIds.length === 1 && inv.payload?.data?.sold === 1 ? "PASS" : "FAIL",
-    }, null, 2);
+    });
+    if (status === 401 || status === 403) {
+      forceSignOut("Session expired. Please sign in again.");
+      return;
+    }
+    if (status !== 200 || !payload?.data) {
+      toast(payload?.message || `Duplicate storm failed (${status})`, "err");
+      return;
+    }
+    state.productId = payload.data.productId;
+    $("productIdInput").value = payload.data.productId;
+    renderDupResult(payload.data);
+    toast(`Idempotency ${payload.data.idempotencyCheck} — ${payload.data.uniqueOrderIds.length} unique order`);
     await refreshAll();
   } finally {
-    $("runDupBtn").disabled = false;
+    setSimRunning(false);
   }
 });
 
