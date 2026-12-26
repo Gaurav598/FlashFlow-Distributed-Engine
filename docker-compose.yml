@@ -126,6 +126,7 @@ services:
       - "8080:8080"
     environment:
       PORT: 8080
+      ADMISSION_ENABLED: ${ADMISSION_ENABLED:-false}
       GATEWAY_ORIGIN: http://api-gateway:3000
       AUTH_ORIGIN: http://auth-service:3001
       STOCK_ORIGIN: http://stock-service:3002

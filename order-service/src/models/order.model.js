@@ -51,5 +51,6 @@ orderSchema.index(
   { unique: true, partialFilterExpression: { idempotencyKey: { $type: "string" } } },
 );
 orderSchema.index({ status: 1, nextAttemptAt: 1, lockedUntil: 1 });
+orderSchema.index({ status: 1, paymentStatus: 1, confirmedAt: 1 });
 
 export const Order = mongoose.model("Order", orderSchema);

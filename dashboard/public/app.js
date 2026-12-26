@@ -1,16 +1,84 @@
 const state = {
   adminToken: sessionStorage.getItem("ff_admin_token") || "",
   productId: "phone-1",
+  pollTimer: null,
 };
 
 const $ = (id) => document.getElementById(id);
 
-async function api(path, { method = "GET", token = state.adminToken, body, headers = {} } = {}) {
+function esc(value) {
+  return String(value ?? "")
+    .replaceAll("&", "&amp;")
+    .replaceAll("<", "&lt;")
+    .replaceAll(">", "&gt;")
+    .replaceAll('"', "&quot;")
+    .replaceAll("'", "&#39;");
+}
+
+function clearWorkspaceUI() {
+  $("healthGrid").innerHTML = "";
+  $("eventsBody").innerHTML = '<tr><td colspan="4" class="muted">No events loaded yet.</td></tr>';
+  for (const id of ["kpiConfirmed", "kpiRejected", "kpiPayments", "kpiPaymentsPending", "kpiOutbox", "kpiRateLimited"]) {
+    $(id).textContent = "0";
+  }
+  for (const id of ["invInitial", "invAvailable", "invReserved", "invSold", "reconSold", "reconOutboxPending", "reconStreamLen", "reconPayStreamLen"]) {
+    $(id).textContent = "—";
+  }
+  $("barSold").style.width = "0%";
+  $("barReserved").style.width = "0%";
+  $("barAvailable").style.width = "0%";
+  $("invMsg").textContent = "";
+  $("reconMsg").textContent = "";
+  $("legacyNote").classList.add("hidden");
+  $("simOutput").textContent = "Admin connected. Ready to run simulations.";
+}
+
+function stopPolling() {
+  if (state.pollTimer) {
+    clearInterval(state.pollTimer);
+    state.pollTimer = null;
+  }
+}
+
+function startPolling() {
+  stopPolling();
+  state.pollTimer = setInterval(refreshAll, 3000);
+}
+
+function forceSignOut(message = "") {
+  stopPolling();
+  state.adminToken = "";
+  sessionStorage.removeItem("ff_admin_token");
+  clearWorkspaceUI();
+  updateAuthUI();
+  if (message) {
+    $("loginError").textContent = message;
+    $("loginError").classList.remove("hidden");
+  }
+}
+
+function updateAuthUI() {
+  const signedIn = Boolean(state.adminToken);
+  $("loginPanel").classList.toggle("hidden", signedIn);
+  $("workspace").classList.toggle("hidden", !signedIn);
+  $("signOutBtn").classList.toggle("hidden", !signedIn);
+  $("grafanaLink").classList.toggle("hidden", !signedIn);
+  $("prometheusLink").classList.toggle("hidden", !signedIn);
+  const badge = $("authStatus");
+  badge.textContent = signedIn ? "Admin Connected" : "Locked";
+  badge.className = `chip ${signedIn ? "chip-ok" : "chip-warn"}`;
+  if (signedIn && $("simOutput").textContent.includes("Sign in")) {
+    $("simOutput").textContent = "Admin connected. Ready to run simulations.";
+  }
+}
+
+async function api(path, { method = "GET", token = state.adminToken, body, headers = {}, includeAdminHeader = false } = {}) {
   const res = await fetch(path, {
     method,
     headers: {
       ...(body !== undefined ? { "Content-Type": "application/json" } : {}),
       ...(token ? { Authorization: `Bearer ${token}` } : {}),
+      ...(includeAdminHeader && state.adminToken ? { "X-Dashboard-Admin-Token": state.adminToken } : {}),
       ...headers,
     },
     body: body !== undefined ? JSON.stringify(body) : undefined,
@@ -19,46 +87,93 @@ async function api(path, { method = "GET", token = state.adminToken, body, heade
   return { status: res.status, headers: res.headers, payload };
 }
 
-function updateAuthUI() {
-  const signedIn = Boolean(state.adminToken);
-  $("loginPanel").classList.toggle("hidden", signedIn);
-  $("signOutBtn").classList.toggle("hidden", !signedIn);
-  const badge = $("authStatus");
-  badge.textContent = signedIn ? "Admin Connected" : "Admin Signed Out";
-  badge.className = `chip ${signedIn ? "chip-ok" : "chip-warn"}`;
-}
-
 async function refreshHealth() {
-  const { payload } = await api("/api/v1/system/health", { token: "" });
+  if (!state.adminToken) return;
+  const { status, payload } = await api("/api/v1/system/health");
+  if (status === 401 || status === 403) {
+    forceSignOut("Session expired or unauthorized. Please sign in as admin.");
+    return;
+  }
   const data = payload?.data;
   if (!data) return;
   const all = [data.gateway, ...(data.services || [])];
   $("healthGrid").innerHTML = all.map((svc) => `
     <div class="health-item">
-      <div><span class="dot ${svc.ok ? "dot-ok" : "dot-err"}"></span><strong>${svc.name}</strong></div>
-      <span class="muted">${svc.ok ? `${svc.latencyMs} ms` : "DOWN"}</span>
+      <div><span class="dot ${svc.ok ? "dot-ok" : "dot-err"}"></span><strong>${esc(svc.name)}</strong></div>
+      <span class="muted">${svc.ok ? `${esc(svc.latencyMs)} ms` : "DOWN"}</span>
     </div>
   `).join("");
   $("lastRefresh").textContent = `Updated ${new Date().toLocaleTimeString()}`;
 }
 
-async function refreshTelemetry() {
-  const { payload } = await api("/dashboard/telemetry", { token: "" });
+async function refreshTelemetryAndEvents() {
+  if (!state.adminToken) return;
+  const { status, payload } = await api("/dashboard/telemetry");
+  if (status === 401 || status === 403) {
+    forceSignOut("Session expired or unauthorized. Please sign in as admin.");
+    return;
+  }
   const d = payload?.data;
   if (!d) return;
+
   $("kpiConfirmed").textContent = d.ordersConfirmed;
   $("kpiRejected").textContent = d.ordersRejected;
-  $("kpiRateLimited").textContent = d.admissionRejected;
   $("kpiPayments").textContent = d.paymentsCaptured;
+  $("kpiPaymentsPending").textContent = d.paymentsPending;
   $("kpiOutbox").textContent = d.outboxPublished;
+  $("kpiRateLimited").textContent = d.admissionEnabled ? d.admissionRejected : `${d.admissionRejected} (Off)`;
+
+  $("reconOutboxPending").textContent = d.outboxPending;
+  $("reconStreamLen").textContent = d.streamLength;
+  $("reconPayStreamLen").textContent = d.paymentStreamLength;
+  $("streamKeyBadge").textContent = `${d.streamKey} + payments`;
+
+  if (d.legacyConfirmed > 0) {
+    $("legacyNote").textContent = `Note: ${d.legacyConfirmed.toLocaleString()} pre-upgrade legacy confirmed orders are preserved in MongoDB (no paymentStatus field).`;
+    $("legacyNote").classList.remove("hidden");
+  } else {
+    $("legacyNote").classList.add("hidden");
+  }
+
+  const rows = d.recentEvents || [];
+  $("eventsBody").innerHTML = rows.length
+    ? rows.map((e) => {
+        const type = String(e.type || "");
+        const cls = type.includes("captured") || type.includes("confirmed")
+          ? "chip-ok"
+          : type.includes("rejected") || type.includes("failed")
+            ? "chip-err"
+            : "chip-warn";
+        return `
+          <tr>
+            <td><span class="chip ${cls}">${esc(type)}</span></td>
+            <td><code>${esc(String(e.aggregateId || "").slice(-10))}</code></td>
+            <td><code>${esc(String(e.traceId || "—").slice(0, 12))}</code></td>
+            <td class="muted">${e.emittedAt ? esc(new Date(e.emittedAt).toLocaleTimeString()) : "—"}</td>
+          </tr>
+        `;
+      }).join("")
+    : '<tr><td colspan="4" class="muted">No events published yet.</td></tr>';
 }
 
-async function refreshInventory() {
+async function refreshInventoryAndRecon() {
   if (!state.adminToken) return;
   const pid = encodeURIComponent(state.productId);
-  const { status, payload } = await api(`/api/v1/stock/products/${pid}`);
+  const [invRes, reconRes] = await Promise.all([
+    api(`/api/v1/stock/products/${pid}`),
+    api(`/api/v1/orders/reconciliation/${pid}`),
+  ]);
+  if (invRes.status === 401 || invRes.status === 403 || reconRes.status === 401 || reconRes.status === 403) {
+    forceSignOut("Session expired or unauthorized. Please sign in as admin.");
+    return;
+  }
+
+  if (reconRes.status === 200 && reconRes.payload?.data) {
+    $("reconSold").textContent = reconRes.payload.data.confirmedSoldQuantity;
+  }
+
   const badge = $("invariantBadge");
-  if (status !== 200 || !payload?.data) {
+  if (invRes.status !== 200 || !invRes.payload?.data) {
     $("invInitial").textContent = "—";
     $("invAvailable").textContent = "—";
     $("invReserved").textContent = "—";
@@ -66,11 +181,12 @@ async function refreshInventory() {
     $("barSold").style.width = "0%";
     $("barReserved").style.width = "0%";
     $("barAvailable").style.width = "0%";
-    badge.textContent = status === 404 ? "Missing in Redis" : `HTTP ${status}`;
+    badge.textContent = invRes.status === 404 ? "Missing in Redis" : `HTTP ${invRes.status}`;
     badge.className = "chip chip-warn";
     return;
   }
-  const { initial, available, reserved, sold } = payload.data;
+
+  const { initial, available, reserved, sold } = invRes.payload.data;
   $("invInitial").textContent = initial;
   $("invAvailable").textContent = available;
   $("invReserved").textContent = reserved;
@@ -85,39 +201,9 @@ async function refreshInventory() {
   badge.className = `chip ${holds ? "chip-ok" : "chip-err"}`;
 }
 
-async function refreshEventsAndRecon() {
-  if (!state.adminToken) return;
-  const pid = encodeURIComponent(state.productId);
-  const [reconRes, eventsRes] = await Promise.all([
-    api(`/api/v1/orders/reconciliation/${pid}`),
-    api("/api/v1/orders/events/stream"),
-  ]);
-
-  if (reconRes.status === 200 && reconRes.payload?.data) {
-    $("reconSold").textContent = reconRes.payload.data.confirmedSoldQuantity;
-  }
-  if (eventsRes.status === 200 && eventsRes.payload?.data) {
-    const ev = eventsRes.payload.data;
-    $("streamKeyBadge").textContent = ev.streamKey;
-    $("reconOutboxPending").textContent = ev.outboxCounts?.pending ?? 0;
-    $("reconOutboxDead").textContent = ev.outboxCounts?.dead_letter ?? 0;
-    $("reconStreamLen").textContent = ev.streamLength ?? 0;
-    const rows = ev.recentEvents || [];
-    $("eventsBody").innerHTML = rows.length
-      ? rows.map((e) => `
-          <tr>
-            <td><span class="chip ${e.type.includes("captured") || e.type.includes("confirmed") ? "chip-ok" : e.type.includes("rejected") || e.type.includes("failed") ? "chip-err" : "chip-warn"}">${e.type}</span></td>
-            <td><code>${(e.aggregateId || "").slice(-10)}</code></td>
-            <td><code>${(e.traceId || "—").slice(0, 12)}</code></td>
-            <td class="muted">${e.emittedAt ? new Date(e.emittedAt).toLocaleTimeString() : "—"}</td>
-          </tr>
-        `).join("")
-      : `<tr><td colspan="4" class="muted">No events published yet.</td></tr>`;
-  }
-}
-
 async function refreshAll() {
-  await Promise.all([refreshHealth(), refreshTelemetry(), refreshInventory(), refreshEventsAndRecon()]);
+  if (!state.adminToken) return;
+  await Promise.all([refreshHealth(), refreshTelemetryAndEvents(), refreshInventoryAndRecon()]);
 }
 
 $("loginForm").addEventListener("submit", async (e) => {
@@ -135,22 +221,25 @@ $("loginForm").addEventListener("submit", async (e) => {
     $("loginError").classList.remove("hidden");
     return;
   }
+  const role = payload?.data?.user?.role;
+  if (role !== "admin") {
+    $("loginError").textContent = "Administrator account required for this control plane.";
+    $("loginError").classList.remove("hidden");
+    return;
+  }
   state.adminToken = payload.data.accessToken;
   sessionStorage.setItem("ff_admin_token", state.adminToken);
   $("adminPassword").value = "";
   updateAuthUI();
   await refreshAll();
+  startPolling();
 });
 
-$("signOutBtn").addEventListener("click", () => {
-  state.adminToken = "";
-  sessionStorage.removeItem("ff_admin_token");
-  updateAuthUI();
-});
+$("signOutBtn").addEventListener("click", () => forceSignOut());
 
 $("loadProductBtn").addEventListener("click", async () => {
   state.productId = $("productIdInput").value.trim() || "phone-1";
-  await Promise.all([refreshInventory(), refreshEventsAndRecon()]);
+  await refreshInventoryAndRecon();
 });
 
 $("initStockForm").addEventListener("submit", async (e) => {
@@ -165,7 +254,7 @@ $("initStockForm").addEventListener("submit", async (e) => {
   $("invMsg").textContent = status === 200
     ? `Initialized ${state.productId} to ${quantity} units.`
     : `Error (${status}): ${payload?.message || "failed"}`;
-  await refreshInventory();
+  await refreshInventoryAndRecon();
 });
 
 $("reconcileForm").addEventListener("submit", async (e) => {
@@ -179,10 +268,10 @@ $("reconcileForm").addEventListener("submit", async (e) => {
   $("reconMsg").textContent = status === 200
     ? `Reconciled ${state.productId}: available=${payload.data.available}, sold=${payload.data.sold}.`
     : `Rejected (${status}): ${payload?.message || "failed"}`;
-  await Promise.all([refreshInventory(), refreshEventsAndRecon()]);
+  await Promise.all([refreshInventoryAndRecon(), refreshTelemetryAndEvents()]);
 });
 
-$("refreshReconBtn").addEventListener("click", refreshEventsAndRecon);
+$("refreshReconBtn").addEventListener("click", refreshAll);
 
 async function createBuyerTokens(count, runId) {
   const password = "sim-buyer-password-123";
@@ -190,8 +279,16 @@ async function createBuyerTokens(count, runId) {
   for (let i = 0; i < count; i += 1) {
     const email = `sim-${runId}-${i}@flashflow.local`;
     const username = `sim_${runId}_${i}`;
-    await api("/api/v1/auth/register", { method: "POST", token: "", body: { email, username, password } });
-    const login = await api("/api/v1/auth/login", { method: "POST", token: "", body: { email, password } });
+    await api("/api/v1/auth/register", {
+      method: "POST",
+      token: state.adminToken,
+      body: { email, username, password },
+    });
+    const login = await api("/api/v1/auth/login", {
+      method: "POST",
+      token: "",
+      body: { email, password },
+    });
     if (login.status === 200) tokens.push(login.payload.data.accessToken);
   }
   return tokens;
@@ -220,6 +317,7 @@ $("runSimBtn").addEventListener("click", async () => {
     const results = await Promise.all(Array.from({ length: buyers }, (_, i) => api("/api/v1/orders", {
       method: "POST",
       token: tokens[i % tokens.length],
+      includeAdminHeader: true,
       headers: { "Idempotency-Key": `sim-${runId}-${i}` },
       body: { productId: simProduct, quantity: 1 },
     })));
@@ -230,7 +328,7 @@ $("runSimBtn").addEventListener("click", async () => {
       if (r.status === 429) counts.rateLimited += 1;
       else if (r.payload?.data?.status === "confirmed") counts.confirmed += 1;
       else if (r.payload?.data?.status === "rejected") counts.rejected += 1;
-      else if ([202].includes(r.status)) counts.pending += 1;
+      else if (r.status === 202) counts.pending += 1;
       else counts.unexpected += 1;
     }
 
@@ -266,6 +364,7 @@ $("runDupBtn").addEventListener("click", async () => {
     const results = await Promise.all(Array.from({ length: 20 }, () => api("/api/v1/orders", {
       method: "POST",
       token,
+      includeAdminHeader: true,
       headers: { "Idempotency-Key": key },
       body: { productId: dupProduct, quantity: 1 },
     })));
@@ -290,5 +389,7 @@ $("runDupBtn").addEventListener("click", async () => {
 });
 
 updateAuthUI();
-refreshAll();
-setInterval(refreshAll, 3000);
+if (state.adminToken) {
+  refreshAll();
+  startPolling();
+}

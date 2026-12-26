@@ -6,6 +6,7 @@ import { fileURLToPath } from "node:url";
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
 const PUBLIC_DIR = path.join(__dirname, "public");
 const PORT = Number(process.env.PORT || 8080);
+const ADMISSION_ENABLED = process.env.ADMISSION_ENABLED === "true";
 
 const GATEWAY_ORIGIN = (process.env.GATEWAY_ORIGIN || "http://api-gateway:3000").replace(/\/$/, "");
 const AUTH_ORIGIN = (process.env.AUTH_ORIGIN || "http://auth-service:3001").replace(/\/$/, "");
@@ -19,6 +20,14 @@ const MIME = {
   ".json": "application/json; charset=utf-8",
   ".svg": "image/svg+xml",
 };
+
+function sendJson(res, status, payload) {
+  res.writeHead(status, {
+    "Content-Type": "application/json; charset=utf-8",
+    "Cache-Control": "no-store",
+  });
+  res.end(JSON.stringify(payload));
+}
 
 function sumMetric(text, name, labelFilter = {}) {
   let total = 0;
@@ -51,30 +60,88 @@ async function fetchMetrics(url) {
   }
 }
 
-async function handleTelemetry(_req, res) {
-  const [gw, auth, order, stock] = await Promise.all([
+async function verifyAdminSession(req) {
+  const adminToken = req.headers["x-dashboard-admin-token"];
+  const authHeader = adminToken
+    ? `Bearer ${String(adminToken).replace(/^Bearer\s+/i, "").trim()}`
+    : req.headers.authorization;
+  const cookieHeader = req.headers.cookie;
+
+  if (!authHeader && !cookieHeader) {
+    return { ok: false, status: 401, message: "Admin sign-in required" };
+  }
+
+  const controller = new AbortController();
+  const timer = setTimeout(() => controller.abort(), 3000);
+  try {
+    const headers = {};
+    if (authHeader) headers.authorization = authHeader;
+    if (cookieHeader && !authHeader) headers.cookie = cookieHeader;
+    const res = await fetch(`${GATEWAY_ORIGIN}/api/v1/orders/events/stream`, {
+      headers,
+      signal: controller.signal,
+    });
+    const payload = await res.json().catch(() => ({}));
+    if (!res.ok) {
+      return {
+        ok: false,
+        status: res.status === 403 ? 403 : 401,
+        message: payload?.message || "Admin authentication required",
+      };
+    }
+    return { ok: true, snapshot: payload?.data || null };
+  } catch {
+    return { ok: false, status: 503, message: "API Gateway unreachable" };
+  } finally {
+    clearTimeout(timer);
+  }
+}
+
+async function handleTelemetry(req, res) {
+  const auth = await verifyAdminSession(req);
+  if (!auth.ok) {
+    return sendJson(res, auth.status, { success: false, statusCode: auth.status, message: auth.message });
+  }
+
+  const [gw, authMetrics, order, stock] = await Promise.all([
     fetchMetrics(GATEWAY_ORIGIN),
     fetchMetrics(AUTH_ORIGIN),
     fetchMetrics(ORDER_ORIGIN),
     fetchMetrics(STOCK_ORIGIN),
   ]);
+
+  const snap = auth.snapshot || {};
+  const durableOrders = snap.orderCounts || {};
+  const durablePayments = snap.paymentCounts || {};
+  const durableOutbox = snap.outboxCounts || {};
+
   const summary = {
-    gatewayRequests: sumMetric(gw, "flashflow_http_requests_total"),
-    authRequests: sumMetric(auth, "flashflow_http_requests_total"),
-    ordersConfirmed: sumMetric(order, "flashflow_orders_total", { status: "confirmed" }),
-    ordersRejected: sumMetric(order, "flashflow_orders_total", { status: "rejected" }),
-    ordersCancelled: sumMetric(order, "flashflow_orders_total", { status: "cancelled" }),
-    paymentsCaptured: sumMetric(order, "flashflow_payment_outcomes_total", { status: "captured" }),
-    paymentsFailed: sumMetric(order, "flashflow_payment_outcomes_total", { status: "failed" }),
-    outboxPublished: sumMetric(order, "flashflow_outbox_events_total", { status: "published" }),
+    source: "mongodb+prometheus",
+    admissionEnabled: ADMISSION_ENABLED,
+    ordersConfirmed: durableOrders.confirmed ?? sumMetric(order, "flashflow_orders_total", { status: "confirmed" }),
+    ordersRejected: durableOrders.rejected ?? sumMetric(order, "flashflow_orders_total", { status: "rejected" }),
+    ordersCancelled: durableOrders.cancelled ?? sumMetric(order, "flashflow_orders_total", { status: "cancelled" }),
+    ordersInFlight: (durableOrders.pending || 0) + (durableOrders.reserved || 0) + (durableOrders.cancel_pending || 0),
+    legacyConfirmed: durableOrders.legacyConfirmed ?? 0,
+    paymentsCaptured: durablePayments.captured ?? sumMetric(order, "flashflow_payment_outcomes_total", { status: "captured" }),
+    paymentsPending: durablePayments.pending ?? 0,
+    paymentsFailed: durablePayments.failed ?? sumMetric(order, "flashflow_payment_outcomes_total", { status: "failed" }),
+    outboxPublished: durableOutbox.published ?? sumMetric(order, "flashflow_outbox_events_total", { status: "published" }),
+    outboxPending: durableOutbox.pending ?? 0,
+    outboxDeadLetter: durableOutbox.dead_letter ?? 0,
+    streamKey: snap.streamKey || "ff:events:orders",
+    paymentStreamKey: snap.paymentStreamKey || "ff:events:payments",
+    streamLength: snap.streamLength ?? 0,
+    paymentStreamLength: snap.paymentStreamLength ?? 0,
+    recentEvents: snap.recentEvents || [],
     admissionAdmitted: sumMetric(stock, "flashflow_admission_decisions_total", { outcome: "admitted" }),
     admissionRejected: sumMetric(stock, "flashflow_admission_decisions_total", { outcome: "rejected" }),
-    stockReserved: sumMetric(stock, "flashflow_stock_operations_total", { operation: "reserve", code: "RESERVED" }),
-    stockOutOfStock: sumMetric(stock, "flashflow_stock_operations_total", { operation: "reserve", code: "OUT_OF_STOCK" }),
+    gatewayRequests: sumMetric(gw, "flashflow_http_requests_total"),
+    authRequests: sumMetric(authMetrics, "flashflow_http_requests_total"),
     updatedAt: new Date().toISOString(),
   };
-  res.writeHead(200, { "Content-Type": "application/json; charset=utf-8" });
-  res.end(JSON.stringify({ success: true, data: summary }));
+
+  sendJson(res, 200, { success: true, data: summary });
 }
 
 async function readBody(req) {
@@ -89,6 +156,16 @@ async function readBody(req) {
 }
 
 async function proxyApi(req, res) {
+  const cleanUrl = (req.url || "/").split("?")[0];
+  const isLoginRoute = req.method === "POST" && cleanUrl === "/api/v1/auth/login";
+
+  if (!isLoginRoute) {
+    const auth = await verifyAdminSession(req);
+    if (!auth.ok) {
+      return sendJson(res, auth.status, { success: false, statusCode: auth.status, message: auth.message });
+    }
+  }
+
   const target = `${GATEWAY_ORIGIN}${req.url}`;
   const headers = {};
   for (const key of ["content-type", "authorization", "idempotency-key", "x-request-id", "traceparent", "cookie"]) {
@@ -104,7 +181,10 @@ async function proxyApi(req, res) {
       body,
       signal: controller.signal,
     });
-    const outHeaders = { "Content-Type": upstream.headers.get("content-type") || "application/json" };
+    const outHeaders = {
+      "Content-Type": upstream.headers.get("content-type") || "application/json",
+      "Cache-Control": "no-store",
+    };
     for (const h of ["retry-after", "x-request-id", "x-trace-id"]) {
       const val = upstream.headers.get(h);
       if (val) outHeaders[h] = val;
@@ -113,8 +193,7 @@ async function proxyApi(req, res) {
     res.writeHead(upstream.status, outHeaders);
     res.end(text);
   } catch (error) {
-    res.writeHead(502, { "Content-Type": "application/json" });
-    res.end(JSON.stringify({ success: false, message: error.message || "Gateway unreachable" }));
+    sendJson(res, 502, { success: false, message: error.message || "Gateway unreachable" });
   } finally {
     clearTimeout(timer);
   }
@@ -131,7 +210,10 @@ async function serveStatic(req, res) {
   try {
     const content = await fs.readFile(filePath);
     const ext = path.extname(filePath);
-    res.writeHead(200, { "Content-Type": MIME[ext] || "application/octet-stream" });
+    res.writeHead(200, {
+      "Content-Type": MIME[ext] || "application/octet-stream",
+      "Cache-Control": "no-store",
+    });
     res.end(content);
   } catch {
     res.writeHead(404, { "Content-Type": "text/plain" });
@@ -140,16 +222,15 @@ async function serveStatic(req, res) {
 }
 
 const server = http.createServer(async (req, res) => {
-  if (req.url === "/health/live") {
-    res.writeHead(200, { "Content-Type": "application/json" });
-    res.end(JSON.stringify({ status: "ok" }));
-    return;
+  const cleanUrl = (req.url || "/").split("?")[0];
+  if (cleanUrl === "/health/live") {
+    return sendJson(res, 200, { status: "ok" });
   }
-  if (req.url === "/dashboard/telemetry") {
+  if (cleanUrl === "/dashboard/telemetry") {
     await handleTelemetry(req, res);
     return;
   }
-  if (req.url?.startsWith("/api/")) {
+  if (cleanUrl.startsWith("/api/")) {
     await proxyApi(req, res);
     return;
   }
