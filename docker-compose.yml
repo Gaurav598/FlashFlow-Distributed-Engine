@@ -1,87 +1,176 @@
-version: "3.8"
-
 services:
   mongodb:
     image: mongo:7.0
-    container_name: dfs-mongo
-    ports:
-      - "27018:27017"
     volumes:
       - mongo_data:/data/db
-    networks:
-      - flash-sale-net
+    healthcheck:
+      test: ["CMD", "mongosh", "--quiet", "--eval", "db.adminCommand('ping').ok"]
+      interval: 5s
+      timeout: 3s
+      retries: 20
+    networks: [flash-sale-net]
 
   redis:
-    image: redis:alpine
-    container_name: dfs-redis
-    ports:
-      - "6379:6379"
+    image: redis:8-alpine
+    command: ["redis-server", "--appendonly", "yes", "--appendfsync", "everysec", "--requirepass", "${REDIS_PASSWORD}"]
     volumes:
       - redis_data:/data
-    networks:
-      - flash-sale-net
+    healthcheck:
+      test: ["CMD-SHELL", "redis-cli -a \"$$REDIS_PASSWORD\" ping | grep PONG"]
+      interval: 3s
+      timeout: 2s
+      retries: 20
+    environment:
+      REDIS_PASSWORD: ${REDIS_PASSWORD}
+    networks: [flash-sale-net]
 
   api-gateway:
     build: ./api-gateway
-    container_name: dfs-gateway
     ports:
       - "3000:3000"
     environment:
-      - PORT=3000
-      - AUTH_SERVICE_URL=http://auth-service:3001/api/v1/auth
-      - STOCK_SERVICE_URL=http://stock-service:3002/api/v1/stock
-      - ORDER_SERVICE_URL=http://order-service:3003/api/v1/orders
-      - ACCESS_TOKEN_SECRET=${ACCESS_TOKEN_SECRET}
-      - ACCESS_TOKEN_EXPIRY=${ACCESS_TOKEN_EXPIRY}
+      PORT: 3000
+      AUTH_SERVICE_URL: http://auth-service:3001/api/v1/auth
+      STOCK_SERVICE_URL: http://stock-service:3002/api/v1/stock
+      ORDER_SERVICE_URL: http://order-service:3003/api/v1/orders
+      ACCESS_TOKEN_SECRET: ${ACCESS_TOKEN_SECRET}
+      GATEWAY_SERVICE_SECRET: ${GATEWAY_SERVICE_SECRET}
+      JWT_ISSUER: flashflow-auth
+      JWT_AUDIENCE: flashflow-api
+      ADMISSION_ENABLED: ${ADMISSION_ENABLED:-false}
+      CORS_ORIGIN: ${CORS_ORIGIN:-http://localhost:3000,http://localhost:8080}
+      OTEL_EXPORTER_OTLP_ENDPOINT: ${OTEL_EXPORTER_OTLP_ENDPOINT:-}
     depends_on:
-      - auth-service
-      - stock-service
-      - order-service
-    networks:
-      - flash-sale-net
+      auth-service: { condition: service_healthy }
+      stock-service: { condition: service_healthy }
+      order-service: { condition: service_healthy }
+    healthcheck:
+      test: ["CMD", "wget", "-q", "-O", "-", "http://localhost:3000/health/live"]
+      interval: 5s
+      timeout: 3s
+      retries: 10
+    networks: [flash-sale-net]
 
   auth-service:
     build: ./auth-service
-    container_name: dfs-auth
-    ports:
-      - "3001:3001"
     environment:
-      - PORT=3001
-      - MONGO_URI=mongodb://mongodb:27017/auth_db
-      - ACCESS_TOKEN_SECRET=${ACCESS_TOKEN_SECRET}
-      - ACCESS_TOKEN_EXPIRY=${ACCESS_TOKEN_EXPIRY}
+      PORT: 3001
+      MONGO_URI: mongodb://mongodb:27017/auth_db
+      ACCESS_TOKEN_SECRET: ${ACCESS_TOKEN_SECRET}
+      ACCESS_TOKEN_EXPIRY: ${ACCESS_TOKEN_EXPIRY:-1h}
+      GATEWAY_SERVICE_SECRET: ${GATEWAY_SERVICE_SECRET}
+      JWT_ISSUER: flashflow-auth
+      JWT_AUDIENCE: flashflow-api
+      BOOTSTRAP_ADMIN_EMAIL: ${BOOTSTRAP_ADMIN_EMAIL:-}
+      BOOTSTRAP_ADMIN_USERNAME: ${BOOTSTRAP_ADMIN_USERNAME:-}
+      BOOTSTRAP_ADMIN_PASSWORD: ${BOOTSTRAP_ADMIN_PASSWORD:-}
+      OTEL_EXPORTER_OTLP_ENDPOINT: ${OTEL_EXPORTER_OTLP_ENDPOINT:-}
     depends_on:
-      - mongodb
-    networks:
-      - flash-sale-net
+      mongodb: { condition: service_healthy }
+    healthcheck:
+      test: ["CMD", "wget", "-q", "-O", "-", "http://localhost:3001/health/ready"]
+      interval: 5s
+      timeout: 3s
+      retries: 10
+    networks: [flash-sale-net]
 
   stock-service:
     build: ./stock-service
-    container_name: dfs-stock
-    ports:
-      - "3002:3002"
     environment:
-      - PORT=3002
-      - REDIS_HOST=redis
-      - REDIS_PORT=6379
+      PORT: 3002
+      REDIS_HOST: redis
+      REDIS_PORT: 6379
+      REDIS_PASSWORD: ${REDIS_PASSWORD}
+      GATEWAY_SERVICE_SECRET: ${GATEWAY_SERVICE_SECRET}
+      ORDER_SERVICE_SECRET: ${ORDER_SERVICE_SECRET}
+      RESERVATION_TTL_MS: ${RESERVATION_TTL_MS:-120000}
+      ADMISSION_ENABLED: ${ADMISSION_ENABLED:-false}
+      ADMISSION_GLOBAL_LIMIT: ${ADMISSION_GLOBAL_LIMIT:-500}
+      ADMISSION_USER_LIMIT: ${ADMISSION_USER_LIMIT:-10}
+      OTEL_EXPORTER_OTLP_ENDPOINT: ${OTEL_EXPORTER_OTLP_ENDPOINT:-}
     depends_on:
-      - redis
-    networks:
-      - flash-sale-net
+      redis: { condition: service_healthy }
+    healthcheck:
+      test: ["CMD", "wget", "-q", "-O", "-", "http://localhost:3002/health/ready"]
+      interval: 5s
+      timeout: 3s
+      retries: 10
+    networks: [flash-sale-net]
 
   order-service:
     build: ./order-service
-    container_name: dfs-order
-    ports:
-      - "3003:3003"
     environment:
-      - PORT=3003
-      - MONGO_URI=mongodb://mongodb:27017/order_db
-      - STOCK_SERVICE_URL=http://stock-service:3002/api/v1/stock
+      PORT: 3003
+      MONGO_URI: mongodb://mongodb:27017/order_db
+      STOCK_SERVICE_URL: http://stock-service:3002/api/v1/stock
+      REDIS_HOST: redis
+      REDIS_PORT: 6379
+      REDIS_PASSWORD: ${REDIS_PASSWORD}
+      GATEWAY_SERVICE_SECRET: ${GATEWAY_SERVICE_SECRET}
+      ORDER_SERVICE_SECRET: ${ORDER_SERVICE_SECRET}
+      OTEL_EXPORTER_OTLP_ENDPOINT: ${OTEL_EXPORTER_OTLP_ENDPOINT:-}
     depends_on:
-      - mongodb
-    networks:
-      - flash-sale-net
+      mongodb: { condition: service_healthy }
+      redis: { condition: service_healthy }
+      stock-service: { condition: service_healthy }
+    healthcheck:
+      test: ["CMD", "wget", "-q", "-O", "-", "http://localhost:3003/health/ready"]
+      interval: 5s
+      timeout: 3s
+      retries: 10
+    networks: [flash-sale-net]
+
+  dashboard:
+    build: ./dashboard
+    ports:
+      - "8080:8080"
+    environment:
+      PORT: 8080
+      GATEWAY_ORIGIN: http://api-gateway:3000
+      AUTH_ORIGIN: http://auth-service:3001
+      STOCK_ORIGIN: http://stock-service:3002
+      ORDER_ORIGIN: http://order-service:3003
+    depends_on:
+      api-gateway: { condition: service_healthy }
+    healthcheck:
+      test: ["CMD", "wget", "-q", "-O", "-", "http://localhost:8080/health/live"]
+      interval: 5s
+      timeout: 3s
+      retries: 10
+    networks: [flash-sale-net]
+
+  prometheus:
+    image: prom/prometheus:latest
+    ports:
+      - "9090:9090"
+    volumes:
+      - ./observability/prometheus/prometheus.yml:/etc/prometheus/prometheus.yml:ro
+      - prometheus_data:/prometheus
+    command:
+      - "--config.file=/etc/prometheus/prometheus.yml"
+      - "--storage.tsdb.path=/prometheus"
+      - "--storage.tsdb.retention.time=7d"
+    depends_on:
+      api-gateway: { condition: service_healthy }
+    networks: [flash-sale-net]
+
+  grafana:
+    image: grafana/grafana:latest
+    ports:
+      - "3005:3000"
+    environment:
+      GF_SECURITY_ADMIN_USER: ${GRAFANA_ADMIN_USER:-admin}
+      GF_SECURITY_ADMIN_PASSWORD: ${GRAFANA_ADMIN_PASSWORD:-flashflow-grafana-local-2026}
+      GF_AUTH_ANONYMOUS_ENABLED: "true"
+      GF_AUTH_ANONYMOUS_ORG_ROLE: Viewer
+      GF_DASHBOARDS_DEFAULT_HOME_DASHBOARD_PATH: /var/lib/grafana/dashboards/flashflow-overview.json
+    volumes:
+      - ./observability/grafana/provisioning:/etc/grafana/provisioning:ro
+      - ./observability/grafana/dashboards:/var/lib/grafana/dashboards:ro
+      - grafana_data:/var/lib/grafana
+    depends_on:
+      - prometheus
+    networks: [flash-sale-net]
 
 networks:
   flash-sale-net:
@@ -90,3 +179,5 @@ networks:
 volumes:
   mongo_data:
   redis_data:
+  prometheus_data:
+  grafana_data:

@@ -1,9 +1,22 @@
 import { Router } from "express";
-import { createOrderProxy } from "../controllers/order.controllers.js";
-import { verifyJWT } from "../middlewares/auth.middleware.js";
+import {
+  cancelOrderProxy,
+  createOrderProxy,
+  getOrderEventsProxy,
+  getOrderProxy,
+  getReconciliationProxy,
+  listOrdersProxy,
+} from "../controllers/order.controllers.js";
+import { requireRole, verifyJWT } from "../middlewares/auth.middleware.js";
 
 const router = Router();
-
-router.route("/create").post(verifyJWT, createOrderProxy); 
+router.use(verifyJWT);
+router.post("/", createOrderProxy);
+router.post("/create", createOrderProxy);
+router.get("/", listOrdersProxy);
+router.get("/events/stream", requireRole("admin"), getOrderEventsProxy);
+router.get("/reconciliation/:productId", requireRole("admin"), getReconciliationProxy);
+router.get("/:orderId", getOrderProxy);
+router.post("/:orderId/cancel", cancelOrderProxy);
 
 export default router;

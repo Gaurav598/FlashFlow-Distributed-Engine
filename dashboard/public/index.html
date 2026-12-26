@@ -1,0 +1,171 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>FlashFlow — Distributed Control Plane</title>
+  <link rel="stylesheet" href="/style.css" />
+</head>
+<body>
+  <header class="topbar">
+    <div class="brand">
+      <div class="brand-dot"></div>
+      <div>
+        <h1>FlashFlow</h1>
+        <p class="subtitle">Distributed Reservation Saga &amp; Telemetry Control Plane</p>
+      </div>
+    </div>
+    <div class="top-actions">
+      <a class="chip link-chip" href="http://localhost:3005" target="_blank" rel="noreferrer">Grafana :3005</a>
+      <a class="chip link-chip" href="http://localhost:9090" target="_blank" rel="noreferrer">Prometheus :9090</a>
+      <span id="authStatus" class="chip chip-warn">Admin Signed Out</span>
+      <button id="signOutBtn" class="btn btn-ghost hidden">Sign Out</button>
+    </div>
+  </header>
+
+  <main class="container">
+    <!-- Admin Sign-in Bar -->
+    <section id="loginPanel" class="card login-card">
+      <div>
+        <h2>Admin Sign-In</h2>
+        <p class="muted">Authenticate with the bootstrap admin account from your <code>.env</code> to manage inventory, run simulations, inspect event streams, and reconcile Redis state.</p>
+      </div>
+      <form id="loginForm" class="inline-form">
+        <input id="adminEmail" type="email" value="admin@flashflow.local" placeholder="Admin email" required />
+        <input id="adminPassword" type="password" placeholder="Admin password" required />
+        <button type="submit" class="btn btn-primary">Connect</button>
+      </form>
+      <div id="loginError" class="error-text hidden"></div>
+    </section>
+
+    <!-- Service Health Strip -->
+    <section class="card">
+      <div class="card-head">
+        <h2>Cluster Health</h2>
+        <span id="lastRefresh" class="muted">Polling live...</span>
+      </div>
+      <div id="healthGrid" class="health-grid"></div>
+    </section>
+
+    <!-- Live Prometheus Telemetry Strip -->
+    <section class="kpi-grid">
+      <div class="kpi-card">
+        <span class="kpi-label">Orders Confirmed</span>
+        <strong id="kpiConfirmed" class="kpi-value text-green">0</strong>
+      </div>
+      <div class="kpi-card">
+        <span class="kpi-label">Rejected / Sold Out</span>
+        <strong id="kpiRejected" class="kpi-value text-amber">0</strong>
+      </div>
+      <div class="kpi-card">
+        <span class="kpi-label">Rate Limited (429)</span>
+        <strong id="kpiRateLimited" class="kpi-value text-red">0</strong>
+      </div>
+      <div class="kpi-card">
+        <span class="kpi-label">Payments Captured</span>
+        <strong id="kpiPayments" class="kpi-value text-cyan">0</strong>
+      </div>
+      <div class="kpi-card">
+        <span class="kpi-label">Outbox Published</span>
+        <strong id="kpiOutbox" class="kpi-value text-purple">0</strong>
+      </div>
+    </section>
+
+    <div class="two-col">
+      <!-- Live Inventory Panel -->
+      <section class="card">
+        <div class="card-head">
+          <h2>Live Inventory Counter</h2>
+          <span id="invariantBadge" class="chip">Waiting</span>
+        </div>
+        <div class="inline-form mb">
+          <input id="productIdInput" type="text" value="phone-1" placeholder="Product ID (e.g. phone-1)" />
+          <button id="loadProductBtn" class="btn btn-secondary" type="button">Inspect</button>
+        </div>
+        <div class="inv-grid">
+          <div class="inv-box"><span>Initial</span><strong id="invInitial">—</strong></div>
+          <div class="inv-box"><span>Available</span><strong id="invAvailable" class="text-green">—</strong></div>
+          <div class="inv-box"><span>Reserved</span><strong id="invReserved" class="text-amber">—</strong></div>
+          <div class="inv-box"><span>Sold</span><strong id="invSold" class="text-cyan">—</strong></div>
+        </div>
+        <div class="progress-bar">
+          <div id="barSold" class="bar bar-sold" style="width:0%"></div>
+          <div id="barReserved" class="bar bar-reserved" style="width:0%"></div>
+          <div id="barAvailable" class="bar bar-available" style="width:0%"></div>
+        </div>
+        <form id="initStockForm" class="inline-form mt">
+          <input id="initQtyInput" type="number" min="0" value="50" placeholder="Total quantity" required />
+          <button type="submit" class="btn btn-primary">Initialize / Update Stock</button>
+        </form>
+        <div id="invMsg" class="status-msg"></div>
+      </section>
+
+      <!-- Flash Sale Simulator -->
+      <section class="card">
+        <div class="card-head">
+          <h2>Flash Sale Simulator</h2>
+          <span class="chip">Live Load &amp; Idempotency</span>
+        </div>
+        <p class="muted mb">Spins up isolated test buyers, initializes a fresh SKU, and fires concurrent purchase waves through the real API Gateway.</p>
+        <div class="sim-controls">
+          <label>Buyers<input id="simBuyers" type="number" min="5" max="200" value="60" /></label>
+          <label>Stock<input id="simStock" type="number" min="1" max="100" value="10" /></label>
+          <label>User Pool<input id="simUsers" type="number" min="1" max="25" value="10" /></label>
+        </div>
+        <div class="btn-row mt">
+          <button id="runSimBtn" class="btn btn-primary" type="button">Launch Flash Sale</button>
+          <button id="runDupBtn" class="btn btn-secondary" type="button">Duplicate Storm (20x)</button>
+        </div>
+        <pre id="simOutput" class="console-box">Ready. Sign in as admin to run simulations.</pre>
+      </section>
+    </div>
+
+    <div class="two-col">
+      <!-- Reconciliation & Durable Totals -->
+      <section class="card">
+        <div class="card-head">
+          <h2>Durable Totals &amp; Redis Reconciliation</h2>
+          <button id="refreshReconBtn" class="btn btn-ghost" type="button">Refresh</button>
+        </div>
+        <p class="muted mb">Compares durable MongoDB confirmed totals against Redis. If a Redis inventory key is lost, rebuild it safely from MongoDB.</p>
+        <div class="inv-grid">
+          <div class="inv-box"><span>Mongo Confirmed Qty</span><strong id="reconSold">—</strong></div>
+          <div class="inv-box"><span>Outbox Pending</span><strong id="reconOutboxPending">—</strong></div>
+          <div class="inv-box"><span>Outbox Dead Letter</span><strong id="reconOutboxDead">—</strong></div>
+          <div class="inv-box"><span>Stream Length</span><strong id="reconStreamLen">—</strong></div>
+        </div>
+        <form id="reconcileForm" class="inline-form mt">
+          <input id="reconcileTotalInput" type="number" min="0" value="50" placeholder="Original total quantity" required />
+          <button type="submit" class="btn btn-secondary">Reconcile Missing Key</button>
+        </form>
+        <div id="reconMsg" class="status-msg"></div>
+      </section>
+
+      <!-- Live Event Stream -->
+      <section class="card">
+        <div class="card-head">
+          <h2>Outbox &rarr; Redis Streams Event Feed</h2>
+          <span id="streamKeyBadge" class="chip">ff:events:orders</span>
+        </div>
+        <div class="table-wrap">
+          <table>
+            <thead>
+              <tr>
+                <th>Type</th>
+                <th>Order ID</th>
+                <th>Trace ID</th>
+                <th>Time</th>
+              </tr>
+            </thead>
+            <tbody id="eventsBody">
+              <tr><td colspan="4" class="muted">Sign in as admin to view live stream events.</td></tr>
+            </tbody>
+          </table>
+        </div>
+      </section>
+    </div>
+  </main>
+
+  <script type="module" src="/app.js"></script>
+</body>
+</html>
