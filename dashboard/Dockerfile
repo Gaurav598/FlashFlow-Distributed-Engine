@@ -1,4 +1,5 @@
-FROM grafana/k6:latest AS k6bin
+# Uses k6 master (rebuilt Dec 2026) for patched golang.org/x/net v0.65.0 & Go stdlib until k6 v2.5.0 ships
+FROM grafana/k6:master AS k6bin
 FROM node:24-alpine
 
 RUN apk upgrade --no-cache \
