@@ -1,6 +1,8 @@
 import { randomUUID } from "node:crypto";
 import { Order } from "../models/order.model.js";
-import { OrderStatusEnum } from "../utils/constants.js";
+import { OrderStatusEnum, PaymentStatusEnum } from "../utils/constants.js";
+import { orderSagaDuration, ordersTotal } from "../utils/metrics.js";
+import { enqueueOutboxEvent } from "./outbox.service.js";
 import { StockServiceError, stockClient } from "./stock.client.js";
 
 const RECOVERABLE = [
@@ -32,9 +34,13 @@ async function ownedUpdate(order, update, extraFilter = {}) {
 }
 
 async function updateTerminal(order, status, fields = {}) {
-  return ownedUpdate(order, {
+  const paymentStatus = status === OrderStatusEnum.CONFIRMED
+    ? PaymentStatusEnum.PENDING
+    : PaymentStatusEnum.NOT_REQUIRED;
+  const updated = await ownedUpdate(order, {
     $set: {
       status,
+      paymentStatus,
       lockedUntil: new Date(0),
       leaseToken: null,
       nextAttemptAt: new Date(0),
@@ -42,6 +48,25 @@ async function updateTerminal(order, status, fields = {}) {
       ...fields,
     },
   });
+  if (updated?.status === status) {
+    ordersTotal.inc({ status });
+    await enqueueOutboxEvent({
+      eventId: `${updated._id}:order.${status}`,
+      aggregateId: String(updated._id),
+      type: `order.${status}`,
+      traceId: updated.traceId || null,
+      payload: {
+        orderId: String(updated._id),
+        userId: updated.userId,
+        productId: updated.productId,
+        quantity: updated.quantity,
+        status,
+        terminalReason: updated.terminalReason || null,
+        simulatePaymentFailure: Boolean(updated.simulatePaymentFailure),
+      },
+    });
+  }
+  return updated;
 }
 
 async function scheduleRetry(order, error) {
@@ -58,9 +83,9 @@ async function scheduleRetry(order, error) {
   });
 }
 
-async function finishCancellation(order) {
+async function finishCancellation(order, trace = {}) {
   try {
-    const result = await stockClient.release(order.reservationId, order.lockedUntil.getTime());
+    const result = await stockClient.release(order.reservationId, order.lockedUntil.getTime(), trace);
     if (["RELEASED", "EXPIRED"].includes(result.code)) {
       return updateTerminal(order, OrderStatusEnum.CANCELLED, {
         terminalReason: result.code,
@@ -85,18 +110,25 @@ async function finishCancellation(order) {
   }
 }
 
-async function execute(order) {
+async function execute(order, trace = {}) {
+  const startHr = process.hrtime.bigint();
+  const finish = (result) => {
+    const elapsedSec = Number(process.hrtime.bigint() - startHr) / 1e9;
+    orderSagaDuration.observe({ outcome: result?.status || "unknown" }, elapsedSec);
+    return result;
+  };
+
   if (order.cancellationRequested || order.status === OrderStatusEnum.CANCEL_PENDING) {
-    return finishCancellation(order);
+    return finish(await finishCancellation(order, trace));
   }
 
   let reservation;
   try {
-    reservation = await stockClient.reserve(order);
+    reservation = await stockClient.reserve(order, trace);
   } catch (error) {
     if (error instanceof StockServiceError && error.code === "PRODUCT_NOT_FOUND"
       && order.status === OrderStatusEnum.RESERVED) {
-      return scheduleRetry(order, error);
+      return finish(await scheduleRetry(order, error));
     }
     if (error instanceof StockServiceError && [
       "OUT_OF_STOCK",
@@ -104,23 +136,23 @@ async function execute(order) {
       "IDEMPOTENCY_CONFLICT",
       "RESERVATION_ID_CONFLICT",
     ].includes(error.code)) {
-      return updateTerminal(order, OrderStatusEnum.REJECTED, {
+      return finish(await updateTerminal(order, OrderStatusEnum.REJECTED, {
         terminalReason: error.code,
-      });
+      }));
     }
-    return scheduleRetry(order, error);
+    return finish(await scheduleRetry(order, error));
   }
 
   if (["RELEASED", "EXPIRED"].includes(reservation?.state)) {
-    return updateTerminal(order, OrderStatusEnum.REJECTED, {
+    return finish(await updateTerminal(order, OrderStatusEnum.REJECTED, {
       terminalReason: `RESERVATION_${reservation.state}`,
-    });
+    }));
   }
   if (reservation?.state === "COMMITTED") {
-    return updateTerminal(order, OrderStatusEnum.CONFIRMED, { confirmedAt: new Date() });
+    return finish(await updateTerminal(order, OrderStatusEnum.CONFIRMED, { confirmedAt: new Date() }));
   }
   if (reservation?.state !== "RESERVED") {
-    return scheduleRetry(order, new Error("Unexpected reservation state"));
+    return finish(await scheduleRetry(order, new Error("Unexpected reservation state")));
   }
 
   order = await ownedUpdate(
@@ -128,22 +160,23 @@ async function execute(order) {
     { $set: { status: OrderStatusEnum.RESERVED } },
     { status: OrderStatusEnum.PENDING, cancellationRequested: false },
   );
-  if (!order?.leaseToken) return order;
+  if (!order?.leaseToken) return finish(order);
 
   const fresh = await Order.findOne(ownership(order));
-  if (!fresh) return Order.findById(order._id);
-  if (fresh.cancellationRequested) return finishCancellation(fresh);
+  if (!fresh) return finish(await Order.findById(order._id));
+  if (fresh.cancellationRequested) return finish(await finishCancellation(fresh, trace));
 
   try {
     const confirmation = await stockClient.confirm(
       fresh.reservationId,
       String(fresh._id),
       fresh.lockedUntil.getTime(),
+      trace,
     );
     if (confirmation.code === "COMMITTED") {
-      return updateTerminal(fresh, OrderStatusEnum.CONFIRMED, { confirmedAt: new Date() });
+      return finish(await updateTerminal(fresh, OrderStatusEnum.CONFIRMED, { confirmedAt: new Date() }));
     }
-    return scheduleRetry(fresh, new Error("Unknown confirmation result"));
+    return finish(await scheduleRetry(fresh, new Error("Unknown confirmation result")));
   } catch (error) {
     if (error instanceof StockServiceError && [
       "RESERVATION_TERMINAL",
@@ -151,16 +184,16 @@ async function execute(order) {
     ].includes(error.code)) {
       const current = await Order.findById(fresh._id);
       const cancelled = current?.cancellationRequested;
-      return updateTerminal(
+      return finish(await updateTerminal(
         fresh,
         cancelled ? OrderStatusEnum.CANCELLED : OrderStatusEnum.REJECTED,
         {
           terminalReason: error.data?.state || error.code,
           ...(cancelled ? { cancelledAt: new Date() } : {}),
         },
-      );
+      ));
     }
-    return scheduleRetry(fresh, error);
+    return finish(await scheduleRetry(fresh, error));
   }
 }
 
@@ -174,7 +207,7 @@ function leaseUpdate(now) {
   };
 }
 
-export async function processOrder(orderId) {
+export async function processOrder(orderId, trace = {}) {
   const now = new Date();
   const leased = await Order.findOneAndUpdate(
     { _id: orderId, status: { $in: RECOVERABLE }, lockedUntil: { $lte: now } },
@@ -182,7 +215,7 @@ export async function processOrder(orderId) {
     { returnDocument: "after" },
   );
   if (!leased) return Order.findById(orderId);
-  return execute(leased);
+  return execute(leased, trace);
 }
 
 export async function processNextDueOrder() {

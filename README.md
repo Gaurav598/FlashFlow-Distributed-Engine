@@ -14,6 +14,9 @@ FlashFlow is a demonstrable flash-sale inventory engine built around atomic Redi
 - Stateless JWT verification at the gateway with administrator-only inventory management.
 - Separate gateway and order-service credentials, internal-only service ports, and Kubernetes network policies.
 - Redis AOF persistence plus an administrator-controlled reconciliation path after Redis data loss.
+- MongoDB Transactional Outbox relayed to Redis Streams (`ff:events:orders`) with an async consumer-group payment capture worker.
+- End-to-end `X-Request-Id` / W3C `traceparent` propagation, Prometheus `/metrics` across all services, auto-provisioned Grafana dashboard, and a live Control Plane Dashboard.
+- GitHub Actions CI pipeline (syntax, `npm audit`, real-Redis concurrency suite, live E2E + chaos drills, and Trivy image scans).
 
 Kafka is intentionally not used. The current reservation saga is sufficient for this codebase and avoids adding a broker whose operational cost has not been justified by measurements. The system does not claim strict global request fairness, unlimited scaling, or an independently verified production throughput.
 
@@ -39,7 +42,14 @@ cp .env.example .env
 docker compose up --build
 ```
 
-Only the gateway is published on `localhost:3000`. MongoDB, Redis, and internal services stay on the Compose network.
+Only the gateway (`:3000`), Control Dashboard (`:8080`), Prometheus (`:9090`), and Grafana (`:3005`) are published locally. MongoDB, Redis, and internal services stay on the Compose network.
+
+### Live UIs (after `docker compose up --build`)
+
+- **FlashFlow Control Dashboard:** http://localhost:8080
+- **Grafana (auto-provisioned overview):** http://localhost:3005
+- **Prometheus Targets & Metrics:** http://localhost:9090
+- **API Gateway:** http://localhost:3000/api/v1
 
 Log in as the bootstrap administrator and initialize a product:
 
@@ -76,13 +86,16 @@ curl -sS -X POST http://localhost:3000/api/v1/orders \
 
 The response is `201` when confirmed, `202` while recoverable work is pending, `409` for a terminal rejection/sold-out result, or `429` when admission control rejects the request. Retrieve the authoritative status with `GET /api/v1/orders/:orderId`.
 
-## Tests
+## Tests & Chaos Drills
 
 ```bash
 cd stock-service && npm ci && npm test
+node scripts/e2e-test.js
+node scripts/chaos-test.js
+k6 run -e ADMIN_EMAIL=admin@flashflow.local -e ADMIN_PASSWORD=<password> scripts/stress-test.js
 ```
 
-The stock suite launches a real temporary Redis server and includes 100-for-10, 1,000-for-100, multi-product, duplicate, invalid-quantity, expiry, fencing, repeated-transition, and race cases. Full-stack validation requires Docker; see [TEST_REPORT.md](TEST_REPORT.md).
+The stock suite launches a real temporary Redis server and covers 100-for-10, 1,000-for-100, multi-product, duplicate, invalid-quantity, expiry, fencing, repeated-transition, and confirm/cancel race cases. `scripts/chaos-test.js` validates trace propagation, async Outbox/Redis Streams payment capture, Redis AOF restart recovery, Order Service restart recovery, and missing-key reconciliation. See [TEST_REPORT.md](TEST_REPORT.md) and [PERFORMANCE_REPORT.md](PERFORMANCE_REPORT.md).
 
 ## Kubernetes
 

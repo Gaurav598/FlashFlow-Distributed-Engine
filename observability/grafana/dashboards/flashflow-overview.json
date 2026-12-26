@@ -1,0 +1,88 @@
+{
+  "uid": "flashflow-overview",
+  "title": "FlashFlow — Distributed Reservation Engine",
+  "tags": ["flashflow", "microservices", "redis", "saga"],
+  "timezone": "browser",
+  "schemaVersion": 39,
+  "version": 1,
+  "refresh": "5s",
+  "time": { "from": "now-15m", "to": "now" },
+  "panels": [
+    {
+      "id": 1,
+      "type": "timeseries",
+      "title": "HTTP Request Rate (RPS) by Service",
+      "gridPos": { "h": 8, "w": 12, "x": 0, "y": 0 },
+      "targets": [
+        {
+          "expr": "sum by (service) (rate(flashflow_http_requests_total[1m]))",
+          "legendFormat": "{{service}}"
+        }
+      ]
+    },
+    {
+      "id": 2,
+      "type": "timeseries",
+      "title": "HTTP p95 Latency (Seconds) by Service",
+      "gridPos": { "h": 8, "w": 12, "x": 12, "y": 0 },
+      "targets": [
+        {
+          "expr": "histogram_quantile(0.95, sum by (le, service) (rate(flashflow_http_request_duration_seconds_bucket[1m])))",
+          "legendFormat": "{{service}} p95"
+        }
+      ]
+    },
+    {
+      "id": 3,
+      "type": "timeseries",
+      "title": "Order Outcomes Rate",
+      "gridPos": { "h": 8, "w": 12, "x": 0, "y": 8 },
+      "targets": [
+        {
+          "expr": "sum by (status) (rate(flashflow_orders_total[1m]))",
+          "legendFormat": "{{status}}"
+        }
+      ]
+    },
+    {
+      "id": 4,
+      "type": "timeseries",
+      "title": "Admission Control (Admitted vs 429 Rejected)",
+      "gridPos": { "h": 8, "w": 12, "x": 12, "y": 8 },
+      "targets": [
+        {
+          "expr": "sum by (outcome, reason) (rate(flashflow_admission_decisions_total[1m]))",
+          "legendFormat": "{{outcome}} ({{reason}})"
+        }
+      ]
+    },
+    {
+      "id": 5,
+      "type": "timeseries",
+      "title": "Redis Inventory Lua Operations",
+      "gridPos": { "h": 8, "w": 12, "x": 0, "y": 16 },
+      "targets": [
+        {
+          "expr": "sum by (operation, code) (rate(flashflow_stock_operations_total[1m]))",
+          "legendFormat": "{{operation}}: {{code}}"
+        }
+      ]
+    },
+    {
+      "id": 6,
+      "type": "timeseries",
+      "title": "Outbox & Async Payment Pipeline",
+      "gridPos": { "h": 8, "w": 12, "x": 12, "y": 16 },
+      "targets": [
+        {
+          "expr": "sum by (status) (rate(flashflow_outbox_events_total[1m]))",
+          "legendFormat": "outbox: {{status}}"
+        },
+        {
+          "expr": "sum by (status) (rate(flashflow_payment_outcomes_total[1m]))",
+          "legendFormat": "payment: {{status}}"
+        }
+      ]
+    }
+  ]
+}

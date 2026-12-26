@@ -75,5 +75,9 @@ spec:
   policyTypes: [Ingress]
   ingress:
     - from:
-        - podSelector: { matchLabels: { app: stock-service } }
+        - podSelector:
+            matchExpressions:
+              - key: app
+                operator: In
+                values: [stock-service, order-service]
       ports: [{ protocol: TCP, port: 6379 }]

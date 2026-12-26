@@ -1,9 +1,12 @@
 import "dotenv/config";
 import mongoose from "mongoose";
 import connectDB from "./db/index.js";
+import redis from "./db/redis.js";
 import { app } from "./app.js";
 import { Order } from "./models/order.model.js";
+import { OutboxEvent } from "./models/outbox.model.js";
 import { processNextDueOrder } from "./services/order-saga.service.js";
+import { processPaymentStreamBatch, relayPendingOutboxBatch } from "./services/outbox.service.js";
 
 const PORT = process.env.PORT || 3003;
 if (!process.env.GATEWAY_SERVICE_SECRET || process.env.GATEWAY_SERVICE_SECRET.length < 32
@@ -17,6 +20,7 @@ if (process.env.NODE_ENV === "production" && !process.env.STOCK_SERVICE_URL) {
 
 await connectDB();
 await Order.init();
+await OutboxEvent.init();
 
 const server = app.listen(PORT, () => {
   console.log(`Order Service running on port: ${PORT}`);
@@ -39,10 +43,41 @@ const recoveryTimer = setInterval(async () => {
 }, Number(process.env.ORDER_RECOVERY_INTERVAL_MS || 1000));
 recoveryTimer.unref();
 
+let outboxRunning = false;
+const outboxTimer = setInterval(async () => {
+  if (outboxRunning) return;
+  outboxRunning = true;
+  try {
+    await relayPendingOutboxBatch(50);
+  } catch (error) {
+    console.error("Outbox relay failed:", error.message);
+  } finally {
+    outboxRunning = false;
+  }
+}, Number(process.env.OUTBOX_RELAY_INTERVAL_MS || 250));
+outboxTimer.unref();
+
+let paymentRunning = false;
+const paymentTimer = setInterval(async () => {
+  if (paymentRunning) return;
+  paymentRunning = true;
+  try {
+    await processPaymentStreamBatch(25);
+  } catch (error) {
+    console.error("Payment stream worker failed:", error.message);
+  } finally {
+    paymentRunning = false;
+  }
+}, Number(process.env.PAYMENT_WORKER_INTERVAL_MS || 250));
+paymentTimer.unref();
+
 async function shutdown(signal) {
   console.log(`${signal} received; draining Order Service`);
   clearInterval(recoveryTimer);
+  clearInterval(outboxTimer);
+  clearInterval(paymentTimer);
   server.close(async () => {
+    if (redis) await redis.quit().catch(() => redis.disconnect());
     await mongoose.disconnect();
     process.exit(0);
   });

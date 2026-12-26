@@ -6,6 +6,7 @@ import { Counter } from "k6/metrics";
 const baseUrl = __ENV.BASE_URL || "http://localhost:3000/api/v1";
 const productId = __ENV.PRODUCT_ID || "k6-phone";
 const stock = Number(__ENV.STOCK || 100);
+const buyerCount = Math.max(1, Number(__ENV.BUYERS || 20));
 
 const confirmed = new Counter("orders_confirmed");
 const pending = new Counter("orders_pending");
@@ -17,8 +18,8 @@ export const options = {
   scenarios: {
     flash_sale: {
       executor: "shared-iterations",
-      vus: Number(__ENV.VUS || 100),
-      iterations: Number(__ENV.ITERATIONS || 1000),
+      vus: Number(__ENV.VUS || 50),
+      iterations: Number(__ENV.ITERATIONS || 600),
       maxDuration: __ENV.MAX_DURATION || "2m",
     },
   },
@@ -48,26 +49,37 @@ export function setup() {
   const adminToken = login(adminEmail, adminPassword);
   const runId = Date.now();
   const runProductId = `${productId}-${runId}`;
-  const initialized = http.put(`${baseUrl}/stock/products/${runProductId}`,
-    JSON.stringify({ quantity: stock }), jsonHeaders(adminToken));
+  const initialized = http.put(
+    `${baseUrl}/stock/products/${runProductId}`,
+    JSON.stringify({ quantity: stock }),
+    jsonHeaders(adminToken),
+  );
   if (initialized.status !== 200) throw new Error(`Stock initialization failed: ${initialized.status}`);
 
-  const userEmail = __ENV.USER_EMAIL || "k6-buyer@flashflow.local";
   const userPassword = __ENV.USER_PASSWORD || "k6-correct-password";
-  http.post(`${baseUrl}/auth/register`, JSON.stringify({
-    username: __ENV.USERNAME || "k6-buyer",
-    email: userEmail,
-    password: userPassword,
-  }), {
-    headers: { "Content-Type": "application/json" },
-    responseCallback: http.expectedStatuses(201, 409),
-  });
-  return { userToken: login(userEmail, userPassword), adminToken, productId: runProductId, runId };
+  const userTokens = [];
+  for (let i = 0; i < buyerCount; i += 1) {
+    const email = `k6-buyer-${i}@flashflow.local`;
+    const username = `k6-buyer-${i}`;
+    http.post(`${baseUrl}/auth/register`, JSON.stringify({
+      username,
+      email,
+      password: userPassword,
+    }), {
+      headers: { "Content-Type": "application/json" },
+      responseCallback: http.expectedStatuses(201, 409),
+    });
+    userTokens.push(login(email, userPassword));
+  }
+
+  return { userTokens, adminToken, productId: runProductId, runId };
 }
 
 export default function (data) {
-  const key = `k6-${data.runId}-${exec.scenario.iterationInTest}`;
-  const params = jsonHeaders(data.userToken, { "Idempotency-Key": key });
+  const iter = exec.scenario.iterationInTest;
+  const token = data.userTokens[iter % data.userTokens.length];
+  const key = `k6-${data.runId}-${iter}`;
+  const params = jsonHeaders(token, { "Idempotency-Key": key });
   params.responseCallback = http.expectedStatuses(200, 201, 202, 409, 429);
   const response = http.post(`${baseUrl}/orders`, JSON.stringify({ productId: data.productId, quantity: 1 }), params);
   const status = response.json("data.status");

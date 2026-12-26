@@ -15,6 +15,10 @@ spec:
     metadata:
       labels:
         app: stock-service
+      annotations:
+        prometheus.io/scrape: "true"
+        prometheus.io/port: "3002"
+        prometheus.io/path: "/metrics"
     spec:
       terminationGracePeriodSeconds: 15
       securityContext:

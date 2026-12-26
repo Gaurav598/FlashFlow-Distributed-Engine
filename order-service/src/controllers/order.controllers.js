@@ -5,6 +5,8 @@ import { ApiResponse } from "../utils/api-response.js";
 import { AsyncHandler } from "../utils/async-handler.js";
 import { OrderStatusEnum } from "../utils/constants.js";
 import { processOrder } from "../services/order-saga.service.js";
+import { getStreamSnapshot } from "../services/outbox.service.js";
+import { traceHeaders } from "../utils/telemetry.js";
 
 const SAFE_ID = /^[A-Za-z0-9][A-Za-z0-9._:-]{0,127}$/;
 const IDEMPOTENCY_KEY = /^[A-Za-z0-9][A-Za-z0-9._:-]{7,127}$/;
@@ -15,6 +17,10 @@ function publicOrder(order) {
     productId: order.productId,
     quantity: order.quantity,
     status: order.status,
+    paymentStatus: order.paymentStatus,
+    paymentReference: order.paymentReference || undefined,
+    paidAt: order.paidAt || undefined,
+    traceId: order.traceId || undefined,
     terminalReason: order.terminalReason,
     lastError: [
       OrderStatusEnum.PENDING,
@@ -34,7 +40,7 @@ function responseStatus(order, created = false) {
 
 const createOrder = AsyncHandler(async (req, res) => {
   const userId = req.auth.userId;
-  const { productId, quantity } = req.body || {};
+  const { productId, quantity, simulatePaymentFailure } = req.body || {};
   const key = req.get("idempotency-key");
   if (typeof productId !== "string" || !SAFE_ID.test(productId)) {
     throw new ApiError(400, "productId must be a safe identifier");
@@ -59,6 +65,8 @@ const createOrder = AsyncHandler(async (req, res) => {
       idempotencyKey: key,
       reservationId: String(_id),
       status: OrderStatusEnum.PENDING,
+      simulatePaymentFailure: Boolean(simulatePaymentFailure),
+      traceId: req.context?.traceId || null,
     });
     created = true;
   } catch (error) {
@@ -71,7 +79,7 @@ const createOrder = AsyncHandler(async (req, res) => {
   }
 
   if ([OrderStatusEnum.PENDING, OrderStatusEnum.RESERVED, OrderStatusEnum.CANCEL_PENDING].includes(order.status)) {
-    order = await processOrder(order._id);
+    order = await processOrder(order._id, traceHeaders(req));
   }
   const status = responseStatus(order, created);
   return res.status(status).json(new ApiResponse(status, publicOrder(order), created ? "Order accepted" : "Existing order returned"));
@@ -109,7 +117,7 @@ const cancelOrder = AsyncHandler(async (req, res) => {
     return res.status(200).json(new ApiResponse(200, publicOrder(order), "Order is already terminal"));
   }
 
-  order = await processOrder(order._id);
+  order = await processOrder(order._id, traceHeaders(req));
   if (order.status === OrderStatusEnum.CONFIRMED) {
     return res.status(409).json(new ApiResponse(
       409,
@@ -147,4 +155,10 @@ const getReconciliationState = AsyncHandler(async (req, res) => {
   }, "Durable order totals fetched"));
 });
 
-export { cancelOrder, createOrder, getOrder, getReconciliationState, listOrders };
+const getOrderEvents = AsyncHandler(async (req, res) => {
+  if (req.auth.role !== "admin") throw new ApiError(403, "Forbidden");
+  const snapshot = await getStreamSnapshot(25);
+  return res.status(200).json(new ApiResponse(200, snapshot, "Order event stream fetched"));
+});
+
+export { cancelOrder, createOrder, getOrder, getOrderEvents, getReconciliationState, listOrders };

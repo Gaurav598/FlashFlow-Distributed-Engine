@@ -15,6 +15,10 @@ spec:
     metadata:
       labels:
         app: order-service
+      annotations:
+        prometheus.io/scrape: "true"
+        prometheus.io/port: "3003"
+        prometheus.io/path: "/metrics"
     spec:
       terminationGracePeriodSeconds: 15
       securityContext:
@@ -30,6 +34,8 @@ spec:
               value: "3003"
             - { name: MONGO_URI, value: "mongodb://mongodb:27017/order_db" }
             - { name: STOCK_SERVICE_URL, value: "http://stock-service:3002/api/v1/stock" }
+            - { name: REDIS_HOST, value: "redis" }
+            - { name: REDIS_PORT, value: "6379" }
           envFrom:
             - secretRef:
                 name: flashflow-secrets

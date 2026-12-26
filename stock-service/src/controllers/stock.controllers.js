@@ -4,6 +4,7 @@ import { ApiResponse } from "../utils/api-response.js";
 import { AsyncHandler } from "../utils/async-handler.js";
 import { createInventoryService } from "../services/inventory.service.js";
 import { createAdmissionService } from "../services/admission.service.js";
+import { admissionDecisionsTotal, stockOperationsTotal } from "../utils/metrics.js";
 
 const inventory = createInventoryService(redis, {
   reservationTtlMs: Number(process.env.RESERVATION_TTL_MS || 120_000),
@@ -32,6 +33,7 @@ const initializeStock = AsyncHandler(async (req, res) => {
   const productId = requireSafeId(req.params.productId, "productId");
   const quantity = requireQuantity(req.body?.quantity, { allowZero: true });
   const result = await inventory.initialize(productId, quantity);
+  stockOperationsTotal.inc({ operation: "initialize", code: result.code });
 
   if (result.code === "QUANTITY_BELOW_ALLOCATED") {
     throw new ApiError(409, "quantity cannot be lower than reserved plus sold inventory");
@@ -52,6 +54,7 @@ const reconcileStock = AsyncHandler(async (req, res) => {
   const totalQuantity = requireQuantity(req.body?.totalQuantity, { allowZero: true });
   const soldQuantity = requireQuantity(req.body?.soldQuantity, { allowZero: true });
   const result = await inventory.reconcile(productId, totalQuantity, soldQuantity);
+  stockOperationsTotal.inc({ operation: "reconcile", code: result.code });
   if (result.code === "INVENTORY_EXISTS") {
     throw new ApiError(409, "Reconciliation is only allowed when inventory is missing");
   }
@@ -79,6 +82,7 @@ const reserveStock = AsyncHandler(async (req, res) => {
     idempotencyKey: key,
     leaseExpiresAt,
   });
+  stockOperationsTotal.inc({ operation: "reserve", code: result.code });
 
   const statusByCode = {
     INVALID_QUANTITY: 400,
@@ -103,6 +107,7 @@ const confirmReservation = AsyncHandler(async (req, res) => {
   const leaseExpiresAt = req.body?.leaseExpiresAt;
   if (!Number.isSafeInteger(leaseExpiresAt)) throw new ApiError(400, "leaseExpiresAt is required");
   const result = await inventory.confirm(reservationId, orderId, leaseExpiresAt);
+  stockOperationsTotal.inc({ operation: "confirm", code: result.code });
   const status = result.code === "COMMITTED" ? 200
     : result.code === "RESERVATION_NOT_FOUND" ? 404 : 409;
   return res.status(status).json(new ApiResponse(status, result, result.code));
@@ -113,6 +118,7 @@ const releaseReservation = AsyncHandler(async (req, res) => {
   const leaseExpiresAt = req.body?.leaseExpiresAt;
   if (!Number.isSafeInteger(leaseExpiresAt)) throw new ApiError(400, "leaseExpiresAt is required");
   const result = await inventory.release(reservationId, "RELEASED", leaseExpiresAt);
+  stockOperationsTotal.inc({ operation: "release", code: result.code });
   const status = ["RELEASED", "EXPIRED"].includes(result.code) ? 200
     : result.code === "RESERVATION_NOT_FOUND" ? 404 : 409;
   return res.status(status).json(new ApiResponse(status, result, result.code));
@@ -128,6 +134,10 @@ const getReservation = AsyncHandler(async (req, res) => {
 const requestOrderAdmission = AsyncHandler(async (req, res) => {
   const userId = requireSafeId(req.body?.userId, "userId");
   const result = await admission.admit(userId);
+  admissionDecisionsTotal.inc({
+    outcome: result.admitted ? "admitted" : "rejected",
+    reason: result.admitted ? "ok" : (result.reason || "limit"),
+  });
   if (!result.admitted) {
     const retryAfterMs = Math.max(1, Number(result.retryAfterMs) || 1000);
     res.set("Retry-After", String(Math.ceil(retryAfterMs / 1000)));

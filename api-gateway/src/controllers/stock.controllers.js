@@ -1,11 +1,12 @@
 import { AsyncHandler } from "../utils/async-handler.js";
 import { config } from "../config/config.js";
 import { serviceRequest, trustedHeaders } from "../utils/service-client.js";
+import { traceHeaders } from "../utils/telemetry.js";
 
 const initializeStockProxy = AsyncHandler(async (req, res) => {
   const response = await serviceRequest(
     `${config.stockServiceUrl}/products/${encodeURIComponent(req.params.productId)}`,
-    { method: "PUT", headers: trustedHeaders(req.user), body: req.body },
+    { method: "PUT", headers: { ...trustedHeaders(req.user), ...traceHeaders(req) }, body: req.body },
   );
   return res.status(response.status).json(response.data);
 });
@@ -13,15 +14,16 @@ const initializeStockProxy = AsyncHandler(async (req, res) => {
 const getCurrentStockProxy = AsyncHandler(async (req, res) => {
   const response = await serviceRequest(
     `${config.stockServiceUrl}/products/${encodeURIComponent(req.params.productId)}`,
-    { headers: trustedHeaders(req.user) },
+    { headers: { ...trustedHeaders(req.user), ...traceHeaders(req) } },
   );
   return res.status(response.status).json(response.data);
 });
 
 const reconcileStockProxy = AsyncHandler(async (req, res) => {
   const productId = encodeURIComponent(req.params.productId);
+  const headers = { ...trustedHeaders(req.user), ...traceHeaders(req) };
   const durable = await serviceRequest(`${config.orderServiceUrl}/reconciliation/${productId}`, {
-    headers: trustedHeaders(req.user),
+    headers,
   });
   if (durable.status !== 200) return res.status(durable.status).json(durable.data);
   const soldQuantity = durable.data?.data?.confirmedSoldQuantity;
@@ -34,7 +36,7 @@ const reconcileStockProxy = AsyncHandler(async (req, res) => {
   }
   const response = await serviceRequest(`${config.stockServiceUrl}/products/${productId}/reconcile`, {
     method: "POST",
-    headers: trustedHeaders(req.user),
+    headers,
     body: {
       totalQuantity: req.body?.totalQuantity,
       soldQuantity,

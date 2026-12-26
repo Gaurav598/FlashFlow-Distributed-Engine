@@ -11,7 +11,7 @@ export class StockServiceError extends Error {
   }
 }
 
-async function request(path, { method = "GET", body } = {}) {
+async function request(path, { method = "GET", body, headers = {} } = {}) {
   const controller = new AbortController();
   const timer = setTimeout(() => controller.abort(), timeoutMs);
   try {
@@ -22,6 +22,7 @@ async function request(path, { method = "GET", body } = {}) {
         "Content-Type": "application/json",
         "x-service-name": "order",
         "x-service-secret": process.env.ORDER_SERVICE_SECRET || "",
+        ...headers,
       },
       body: body === undefined ? undefined : JSON.stringify(body),
     });
@@ -46,9 +47,10 @@ async function request(path, { method = "GET", body } = {}) {
 }
 
 export const stockClient = {
-  reserve(order) {
+  reserve(order, headers = {}) {
     return request("/reservations", {
       method: "POST",
+      headers,
       body: {
         productId: order.productId,
         quantity: order.quantity,
@@ -59,19 +61,21 @@ export const stockClient = {
       },
     });
   },
-  confirm(reservationId, orderId, leaseExpiresAt) {
+  confirm(reservationId, orderId, leaseExpiresAt, headers = {}) {
     return request(`/reservations/${encodeURIComponent(reservationId)}/confirm`, {
       method: "POST",
+      headers,
       body: { orderId, leaseExpiresAt },
     });
   },
-  release(reservationId, leaseExpiresAt) {
+  release(reservationId, leaseExpiresAt, headers = {}) {
     return request(`/reservations/${encodeURIComponent(reservationId)}/release`, {
       method: "POST",
+      headers,
       body: { leaseExpiresAt },
     });
   },
-  getReservation(reservationId) {
-    return request(`/reservations/${encodeURIComponent(reservationId)}`);
+  getReservation(reservationId, headers = {}) {
+    return request(`/reservations/${encodeURIComponent(reservationId)}`, { headers });
   },
 };

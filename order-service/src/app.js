@@ -1,15 +1,18 @@
 import express from "express";
 import mongoose from "mongoose";
 import orderRoutes from "./routes/order.routes.js";
+import { telemetry } from "./utils/metrics.js";
 
 const app = express();
 app.disable("x-powered-by");
 app.use(express.json({ limit: "16kb" }));
+app.use(telemetry.httpObservability);
 app.get("/health/live", (_req, res) => res.status(200).json({ status: "ok" }));
 app.get("/health/ready", (_req, res) => {
   const ready = mongoose.connection.readyState === 1;
   res.status(ready ? 200 : 503).json({ status: ready ? "ready" : "unavailable" });
 });
+app.get("/metrics", telemetry.metricsHandler);
 app.use("/api/v1/orders", orderRoutes);
 app.use((_req, res) => res.status(404).json({ success: false, message: "Not found" }));
 app.use((error, _req, res, _next) => {

@@ -8,3 +8,12 @@ export const OrderStatusEnum = {
 };
 
 export const AvailableOrderStatus = Object.values(OrderStatusEnum);
+
+export const PaymentStatusEnum = {
+  NOT_REQUIRED: "not_required",
+  PENDING: "pending",
+  CAPTURED: "captured",
+  FAILED: "failed",
+};
+
+export const AvailablePaymentStatus = Object.values(PaymentStatusEnum);

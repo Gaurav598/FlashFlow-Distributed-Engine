@@ -1,5 +1,10 @@
 import mongoose, { Schema } from "mongoose";
-import { AvailableOrderStatus, OrderStatusEnum } from "../utils/constants.js";
+import {
+  AvailableOrderStatus,
+  AvailablePaymentStatus,
+  OrderStatusEnum,
+  PaymentStatusEnum,
+} from "../utils/constants.js";
 
 const orderSchema = new Schema(
   {
@@ -14,6 +19,16 @@ const orderSchema = new Schema(
       default: OrderStatusEnum.PENDING,
       index: true,
     },
+    paymentStatus: {
+      type: String,
+      enum: AvailablePaymentStatus,
+      default: PaymentStatusEnum.PENDING,
+      index: true,
+    },
+    paymentReference: { type: String, default: null },
+    paidAt: { type: Date, default: null },
+    simulatePaymentFailure: { type: Boolean, default: false },
+    traceId: { type: String, default: null },
     cancellationRequested: { type: Boolean, default: false },
     terminalReason: { type: String, default: null },
     lastError: { type: String, default: null },

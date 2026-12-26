@@ -3,6 +3,7 @@ import {
   cancelOrder,
   createOrder,
   getOrder,
+  getOrderEvents,
   getReconciliationState,
   listOrders,
 } from "../controllers/order.controllers.js";
@@ -12,6 +13,7 @@ const router = Router();
 router.use(requireGateway);
 router.post("/", createOrder);
 router.get("/", listOrders);
+router.get("/events/stream", getOrderEvents);
 router.get("/reconciliation/:productId", getReconciliationState);
 router.get("/:orderId", getOrder);
 router.post("/:orderId/cancel", cancelOrder);
