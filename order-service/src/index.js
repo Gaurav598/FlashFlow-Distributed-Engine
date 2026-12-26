@@ -7,6 +7,7 @@ import { Order } from "./models/order.model.js";
 import { OutboxEvent } from "./models/outbox.model.js";
 import { processNextDueOrder } from "./services/order-saga.service.js";
 import {
+  processFastOrderStreamBatch,
   processPaymentStreamBatch,
   recoverStrandedPendingPayments,
   relayPendingOutboxBatch,
@@ -98,12 +99,30 @@ const paymentRecoveryTimer = setInterval(async () => {
 }, Number(process.env.PAYMENT_RECOVERY_INTERVAL_MS || 1000));
 paymentRecoveryTimer.unref();
 
+let fastOrdersRunning = false;
+const fastOrdersTimer = setInterval(async () => {
+  if (fastOrdersRunning) return;
+  fastOrdersRunning = true;
+  try {
+    for (let i = 0; i < 10; i += 1) {
+      const processed = await processFastOrderStreamBatch(500);
+      if (processed < 500) break;
+    }
+  } catch (error) {
+    console.error("Fast-order batch persister failed:", error.message);
+  } finally {
+    fastOrdersRunning = false;
+  }
+}, Number(process.env.FAST_ORDER_WORKER_INTERVAL_MS || 100));
+fastOrdersTimer.unref();
+
 async function shutdown(signal) {
   console.log(`${signal} received; draining Order Service`);
   clearInterval(recoveryTimer);
   clearInterval(outboxTimer);
   clearInterval(paymentTimer);
   clearInterval(paymentRecoveryTimer);
+  clearInterval(fastOrdersTimer);
   server.close(async () => {
     if (redis) await redis.quit().catch(() => redis.disconnect());
     await mongoose.disconnect();

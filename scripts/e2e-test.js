@@ -68,13 +68,14 @@ const initialized = await request(`/stock/products/${productId}`, {
 assert.equal(initialized.response.status, 200, JSON.stringify(initialized.payload));
 
 async function submitOrder(path, options) {
+  const opts = { ...options, headers: { "X-Engine-Mode": "sync", ...(options.headers || {}) } };
   for (let attempt = 0; attempt < 3; attempt += 1) {
-    const result = await request(path, options);
+    const result = await request(path, opts);
     if (result.response.status !== 429) return result;
     const retryAfterSec = Number(result.response.headers.get("retry-after") || "1");
     await new Promise((resolve) => setTimeout(resolve, Math.max(1000, retryAfterSec * 1000)));
   }
-  return request(path, options);
+  return request(path, opts);
 }
 
 const duplicateResponses = await Promise.all(Array.from({ length: 10 }, () => submitOrder("/orders", {

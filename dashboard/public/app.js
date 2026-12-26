@@ -41,7 +41,7 @@ function clearWorkspaceUI() {
   for (const id of ["kpiConfirmed", "kpiRejected", "kpiPayments", "kpiPaymentsPending", "kpiOutbox", "kpiRateLimited"]) {
     $(id).textContent = "0";
   }
-  for (const id of ["invInitial", "invAvailable", "invReserved", "invSold", "reconSold", "reconOutboxPending", "reconStreamLen", "reconPayStreamLen"]) {
+  for (const id of ["invInitial", "invAvailable", "invReserved", "invSold", "reconSold", "reconOutboxPending", "reconFastStreamLen", "reconPayStreamLen"]) {
     $(id).textContent = "—";
   }
   $("barSold").style.width = "0%";
@@ -86,6 +86,7 @@ function updateAuthUI() {
   $("signOutBtn").classList.toggle("hidden", !signedIn);
   $("grafanaLink").classList.toggle("hidden", !signedIn);
   $("prometheusLink").classList.toggle("hidden", !signedIn);
+  $("jaegerLink").classList.toggle("hidden", !signedIn);
   const pill = $("livePulse");
   pill.className = `status-pill ${signedIn ? "status-ok" : "status-locked"}`;
   $("authStatus").textContent = signedIn ? "Admin Live" : "Locked";
@@ -113,13 +114,25 @@ async function refreshHealth() {
   }
   const data = payload?.data;
   if (!data) return true;
+  if (data.engineMode) {
+    $("modeSyncBtn").classList.toggle("active", data.engineMode !== "fast");
+    $("modeFastBtn").classList.toggle("active", data.engineMode === "fast");
+  }
+  const breakers = Array.isArray(data.circuitBreakers) ? data.circuitBreakers : [];
+  const cbForService = (name) => breakers.find((b) => (b.target || b.name) === name) || null;
   const all = [data.gateway, ...(data.services || [])];
-  $("healthGrid").innerHTML = all.map((svc) => `
-    <div class="health-item">
-      <div><span class="dot ${svc.ok ? "dot-ok" : "dot-err"}"></span><strong>${esc(svc.name)}</strong></div>
-      <span class="lat-pill mono">${svc.ok ? `${esc(svc.latencyMs)} ms` : "DOWN"}</span>
-    </div>
-  `).join("");
+  $("healthGrid").innerHTML = all.map((svc) => {
+    const cb = cbForService(svc.name);
+    const cbHtml = cb
+      ? `<span class="cb-badge cb-${esc(cb.state)}">CB:${esc(cb.state.toUpperCase())}</span>`
+      : "";
+    return `
+      <div class="health-item">
+        <div><span class="dot ${svc.ok ? "dot-ok" : "dot-err"}"></span><strong>${esc(svc.name)}</strong>${cbHtml}</div>
+        <span class="lat-pill mono">${svc.ok ? `${esc(svc.latencyMs)} ms` : "DOWN"}</span>
+      </div>
+    `;
+  }).join("");
   $("lastRefresh").textContent = `Live · ${new Date().toLocaleTimeString()}`;
   return true;
 }
@@ -142,9 +155,9 @@ async function refreshTelemetryAndEvents() {
   $("admissionBadge").textContent = d.admissionEnabled ? "ON" : "OFF";
 
   setMetricText("reconOutboxPending", d.outboxPending);
-  setMetricText("reconStreamLen", d.streamLength);
+  setMetricText("reconFastStreamLen", d.fastStreamLength ?? 0);
   setMetricText("reconPayStreamLen", d.paymentStreamLength);
-  $("streamKeyBadge").textContent = `${d.streamKey} + payments`;
+  $("streamKeyBadge").textContent = `${d.streamKey} + fast + payments`;
 
   if (d.legacyConfirmed > 0) {
     $("legacyNote").textContent = `${d.legacyConfirmed.toLocaleString()} pre-upgrade legacy confirmed orders preserved in MongoDB (no paymentStatus field).`;
@@ -179,13 +192,27 @@ async function refreshTelemetryAndEvents() {
 
 async function refreshInventoryAndRecon() {
   const pid = encodeURIComponent(state.productId);
-  const [invRes, reconRes] = await Promise.all([
+  $("rulesProductLabel").textContent = state.productId;
+  $("queueProductLabel").textContent = state.productId;
+  const [invRes, reconRes, saleRes] = await Promise.all([
     api(`/api/v1/stock/products/${pid}`),
     api(`/api/v1/orders/reconciliation/${pid}`),
+    api(`/api/v1/stock/products/${pid}/sale`),
   ]);
   if (invRes.status === 401 || invRes.status === 403 || reconRes.status === 401 || reconRes.status === 403) {
     forceSignOut("Session expired or unauthorized. Please sign in as admin.");
     return false;
+  }
+
+  if (saleRes.status === 200 && saleRes.payload?.data) {
+    const s = saleRes.payload.data;
+    const phaseEl = $("salePhaseBadge");
+    const tags = [s.phase.toUpperCase()];
+    if (s.maxPerUser > 0) tags.push(`Max ${s.maxPerUser}/user`);
+    if (s.queueRequired) tags.push("FIFO Queue ON");
+    if (!s.configured) tags.push("No Limits");
+    phaseEl.textContent = tags.join(" · ");
+    phaseEl.className = `status-pill mono ${s.phase === "live" ? "status-ok" : s.phase === "scheduled" ? "status-locked" : "status-err"}`;
   }
 
   if (reconRes.status === 200 && reconRes.payload?.data) {
@@ -266,8 +293,91 @@ document.querySelectorAll(".sim-preset").forEach((btn) => {
     $("simStock").value = btn.dataset.s;
     $("simUsers").value = btn.dataset.u;
     $("simDuration").value = btn.dataset.d ?? "0";
+    if (btn.dataset.m !== undefined) $("simEngineMode").value = btn.dataset.m;
     $("simError").classList.add("hidden");
   });
+});
+
+// Dual-Mode Switch (Sync Saga <-> Async Fast-Path)
+for (const id of ["modeSyncBtn", "modeFastBtn"]) {
+  $(id).addEventListener("click", async () => {
+    if (!state.adminToken) return;
+    const mode = $(id).dataset.mode;
+    const { status, payload } = await api("/api/v1/system/engine-mode", {
+      method: "PUT",
+      body: { mode },
+    });
+    if (status === 200) {
+      $("modeSyncBtn").classList.toggle("active", mode !== "fast");
+      $("modeFastBtn").classList.toggle("active", mode === "fast");
+      toast(`Engine switched to ${mode === "fast" ? "Async Fast-Path (5k+ RPS)" : "Sync Saga"}`);
+    } else {
+      toast(payload?.message || "Failed to switch engine mode", "err");
+    }
+  });
+}
+
+// Flash Sale Scheduler Rules
+$("saleRulesForm").addEventListener("submit", async (e) => {
+  e.preventDefault();
+  if (!state.adminToken) return;
+  const maxPerUser = Number($("ruleMaxPerUser").value || 0);
+  const startsIn = Number($("ruleStartsIn").value || 0);
+  const endsIn = Number($("ruleEndsIn").value || 0);
+  const queueRequired = $("ruleQueueRequired").checked;
+  const now = Date.now();
+  const { status, payload } = await api(`/api/v1/stock/products/${encodeURIComponent(state.productId)}/sale`, {
+    method: "PUT",
+    body: {
+      maxPerUser,
+      startsAt: startsIn > 0 ? now + startsIn * 1000 : 0,
+      endsAt: endsIn > 0 ? now + endsIn * 1000 : 0,
+      queueRequired,
+    },
+  });
+  if (status === 200) {
+    $("rulesMsg").textContent = `Rules saved for ${state.productId}.`;
+    toast("Flash sale rules updated");
+    await refreshInventoryAndRecon();
+  } else {
+    $("rulesMsg").textContent = payload?.message || `Failed (${status})`;
+    toast(payload?.message || "Failed to save rules", "err");
+  }
+});
+
+$("clearRulesBtn").addEventListener("click", async () => {
+  if (!state.adminToken) return;
+  $("ruleMaxPerUser").value = "0";
+  $("ruleStartsIn").value = "0";
+  $("ruleEndsIn").value = "0";
+  $("ruleQueueRequired").checked = false;
+  const { status } = await api(`/api/v1/stock/products/${encodeURIComponent(state.productId)}/sale`, {
+    method: "PUT",
+    body: { maxPerUser: 0, startsAt: 0, endsAt: 0, queueRequired: false },
+  });
+  if (status === 200) {
+    $("rulesMsg").textContent = `Cleared rules for ${state.productId}.`;
+    toast("Sale rules reset");
+    await refreshInventoryAndRecon();
+  }
+});
+
+// Admit Waiting Room Batch
+$("admitQueueBtn").addEventListener("click", async () => {
+  if (!state.adminToken) return;
+  const count = Number($("admitCountInput").value || 50);
+  const passTtlSeconds = Number($("admitTtlInput").value || 120);
+  const { status, payload } = await api(`/api/v1/queue/${encodeURIComponent(state.productId)}/admit`, {
+    method: "POST",
+    body: { count, passTtlSeconds },
+  });
+  if (status === 200 && payload?.data) {
+    $("queueMsg").textContent = `Admitted ${payload.data.admittedCount} buyers (${payload.data.remaining} remaining in queue).`;
+    toast(`Admitted ${payload.data.admittedCount} from waiting room`);
+  } else {
+    $("queueMsg").textContent = payload?.message || `Failed (${status})`;
+    toast(payload?.message || "Admit failed", "err");
+  }
 });
 
 // Sign In
@@ -441,6 +551,8 @@ $("runSimBtn").addEventListener("click", async () => {
   const stock = Number($("simStock").value);
   const userPool = Number($("simUsers").value);
   const durationSec = Number($("simDuration").value || 0);
+  const engineMode = $("simEngineMode").value;
+  const maxBuyers = engineMode === "fast" ? 25000 : 5000;
 
   if (!Number.isInteger(stock) || stock < 1 || stock > 100000) {
     errEl.textContent = "Stock must be an integer between 1 and 100,000.";
@@ -457,20 +569,20 @@ $("runSimBtn").addEventListener("click", async () => {
     errEl.classList.remove("hidden");
     return;
   }
-  if (durationSec === 0 && (!Number.isInteger(buyers) || buyers < 5 || buyers > 5000)) {
-    errEl.textContent = "Buyers must be between 5 and 5,000 in dashboard mode (use k6 in terminal for 200k+ requests).";
+  if (durationSec === 0 && (!Number.isInteger(buyers) || buyers < 5 || buyers > maxBuyers)) {
+    errEl.textContent = `Buyers must be between 5 and ${maxBuyers.toLocaleString()} in ${engineMode || "default"} mode (use k6 in terminal for 600k+ requests).`;
     errEl.classList.remove("hidden");
     return;
   }
 
   const label = durationSec > 0
-    ? `Running timed ${durationSec}s wave vs ${stock.toLocaleString()} stock server-side…`
-    : `Running ${buyers.toLocaleString()} buyers vs ${stock.toLocaleString()} stock server-side…`;
+    ? `Running ${engineMode || "default"} timed ${durationSec}s wave vs ${stock.toLocaleString()} stock server-side…`
+    : `Running ${engineMode || "default"} ${buyers.toLocaleString()} buyers vs ${stock.toLocaleString()} stock server-side…`;
   setSimRunning(true, label);
   try {
     const { status, payload } = await api("/dashboard/simulate/flash-sale", {
       method: "POST",
-      body: { buyers, stock, userPool, durationSec },
+      body: { buyers, stock, userPool, durationSec, engineMode },
     });
     if (status === 401 || status === 403) {
       forceSignOut("Session expired. Please sign in again.");

@@ -1,6 +1,7 @@
 import "dotenv/config";
 import { app } from "./app.js";
 import { config } from "./config/config.js";
+import redis from "./db/redis.js";
 
 if (!config.jwtSecret || config.jwtSecret.length < 32
   || !config.gatewayServiceSecret || config.gatewayServiceSecret.length < 32) {
@@ -10,10 +11,15 @@ if (!config.jwtSecret || config.jwtSecret.length < 32
 const server = app.listen(config.port, () => {
   console.log(`API Gateway running on port : ${config.port}`);
 });
+server.keepAliveTimeout = 65_000;
+server.headersTimeout = 66_000;
 
 function shutdown(signal) {
   console.log(`${signal} received; draining API Gateway`);
-  server.close(() => process.exit(0));
+  server.close(async () => {
+    if (redis) await redis.quit().catch(() => redis.disconnect());
+    process.exit(0);
+  });
   setTimeout(() => process.exit(1), 10_000).unref();
 }
 process.on("SIGTERM", () => shutdown("SIGTERM"));

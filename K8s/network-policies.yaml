@@ -79,5 +79,5 @@ spec:
             matchExpressions:
               - key: app
                 operator: In
-                values: [stock-service, order-service]
+                values: [api-gateway, stock-service, order-service]
       ports: [{ protocol: TCP, port: 6379 }]

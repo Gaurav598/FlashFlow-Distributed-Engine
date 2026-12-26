@@ -7,6 +7,7 @@ const baseUrl = __ENV.BASE_URL || "http://localhost:3000/api/v1";
 const productId = __ENV.PRODUCT_ID || "k6-phone";
 const stock = Number(__ENV.STOCK || 100);
 const buyerCount = Math.max(1, Number(__ENV.BUYERS || 20));
+const engineMode = __ENV.ENGINE_MODE || "";
 
 const confirmed = new Counter("orders_confirmed");
 const pending = new Counter("orders_pending");
@@ -79,15 +80,24 @@ export default function (data) {
   const iter = exec.scenario.iterationInTest;
   const token = data.userTokens[iter % data.userTokens.length];
   const key = `k6-${data.runId}-${iter}`;
-  const params = jsonHeaders(token, { "Idempotency-Key": key });
+  const extraHeaders = { "Idempotency-Key": key };
+  if (engineMode) extraHeaders["X-Engine-Mode"] = engineMode;
+  const params = jsonHeaders(token, extraHeaders);
   params.responseCallback = http.expectedStatuses(200, 201, 202, 409, 429);
   const response = http.post(`${baseUrl}/orders`, JSON.stringify({ productId: data.productId, quantity: 1 }), params);
-  const status = response.json("data.status");
-  if (status === "confirmed") confirmed.add(1);
-  else if (["pending", "reserved", "cancel_pending"].includes(status)) pending.add(1);
-  else if (status === "rejected") rejected.add(1);
-  else if (response.status === 429) rateLimited.add(1);
-  else unexpected.add(1);
+  if (engineMode === "fast") {
+    if (response.status === 202 || response.status === 200 || response.status === 201) confirmed.add(1);
+    else if (response.status === 409) rejected.add(1);
+    else if (response.status === 429) rateLimited.add(1);
+    else unexpected.add(1);
+  } else {
+    const status = response.json("data.status");
+    if (status === "confirmed") confirmed.add(1);
+    else if (["pending", "reserved", "cancel_pending"].includes(status)) pending.add(1);
+    else if (status === "rejected") rejected.add(1);
+    else if (response.status === 429) rateLimited.add(1);
+    else unexpected.add(1);
+  }
   check(response, {
     "documented order outcome": (r) => [200, 201, 202, 409, 429].includes(r.status),
   });

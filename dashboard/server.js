@@ -149,8 +149,10 @@ async function handleTelemetry(req, res) {
     outboxDeadLetter: durableOutbox.dead_letter ?? 0,
     streamKey: snap.streamKey || "ff:events:orders",
     paymentStreamKey: snap.paymentStreamKey || "ff:events:payments",
+    fastStreamKey: snap.fastStreamKey || "ff:events:fast-orders",
     streamLength: snap.streamLength ?? 0,
     paymentStreamLength: snap.paymentStreamLength ?? 0,
+    fastStreamLength: snap.fastStreamLength ?? 0,
     recentEvents: snap.recentEvents || [],
     admissionAdmitted: sumMetric(stock, "flashflow_admission_decisions_total", { outcome: "admitted" }),
     admissionRejected: sumMetric(stock, "flashflow_admission_decisions_total", { outcome: "rejected" }),
@@ -234,6 +236,9 @@ async function handleSimulateFlashSale(req, res) {
   const stock = Number(body.stock);
   const userPool = Number(body.userPool);
   const durationSec = body.durationSec === undefined || body.durationSec === "" ? 0 : Number(body.durationSec);
+  const engineMode = body.engineMode === "fast" || body.engineMode === "sync" ? body.engineMode : "";
+  const maxBuyers = engineMode === "fast" ? 25_000 : 5_000;
+  const workerConcurrency = engineMode === "fast" ? 100 : 40;
 
   if (!Number.isInteger(stock) || stock < 1 || stock > 100_000) {
     return sendJson(res, 400, { success: false, message: "Stock must be an integer between 1 and 100,000." });
@@ -244,8 +249,11 @@ async function handleSimulateFlashSale(req, res) {
   if (!Number.isInteger(durationSec) || (durationSec !== 0 && (durationSec < 5 || durationSec > 120))) {
     return sendJson(res, 400, { success: false, message: "Duration must be 0 (fixed buyers mode) or an integer between 5 and 120 seconds." });
   }
-  if (durationSec === 0 && (!Number.isInteger(buyers) || buyers < 5 || buyers > 5_000)) {
-    return sendJson(res, 400, { success: false, message: "Buyers must be an integer between 5 and 5,000 in dashboard mode (use k6 in terminal for 200k+ requests)." });
+  if (durationSec === 0 && (!Number.isInteger(buyers) || buyers < 5 || buyers > maxBuyers)) {
+    return sendJson(res, 400, {
+      success: false,
+      message: `Buyers must be an integer between 5 and ${maxBuyers.toLocaleString()} in ${engineMode || "default"} dashboard mode (use k6 in terminal for 600k+ requests).`,
+    });
   }
 
   simulationRunning = true;
@@ -267,13 +275,14 @@ async function handleSimulateFlashSale(req, res) {
       return sendJson(res, 500, { success: false, message: "Could not provision simulation buyers" });
     }
 
+    const modeHeader = engineMode ? { "x-engine-mode": engineMode } : {};
     const waveStart = performance.now();
     let results;
     if (durationSec > 0) {
       const deadline = Date.now() + durationSec * 1000;
       const collected = [];
       let seq = 0;
-      const workers = Array.from({ length: 40 }, async () => {
+      const workers = Array.from({ length: workerConcurrency }, async () => {
         while (Date.now() < deadline) {
           const i = seq;
           seq += 1;
@@ -282,6 +291,7 @@ async function handleSimulateFlashSale(req, res) {
             headers: {
               authorization: `Bearer ${tokens[i % tokens.length]}`,
               "idempotency-key": `sim-${runId}-${i}`,
+              ...modeHeader,
             },
             body: { productId, quantity: 1 },
             timeoutMs: 10_000,
@@ -293,12 +303,13 @@ async function handleSimulateFlashSale(req, res) {
       results = collected;
     } else {
       const jobs = Array.from({ length: buyers }, (_, i) => i);
-      results = await runPool(jobs, 40, (i) =>
+      results = await runPool(jobs, workerConcurrency, (i) =>
         gatewayJson("/api/v1/orders", {
           method: "POST",
           headers: {
             authorization: `Bearer ${tokens[i % tokens.length]}`,
             "idempotency-key": `sim-${runId}-${i}`,
+            ...modeHeader,
           },
           body: { productId, quantity: 1 },
           timeoutMs: 10_000,
@@ -314,7 +325,7 @@ async function handleSimulateFlashSale(req, res) {
       latencies.push(r.latencyMs);
       if (r.status === 429) counts.rateLimited += 1;
       else if (r.payload?.data?.status === "confirmed") counts.confirmed += 1;
-      else if (r.payload?.data?.status === "rejected") counts.rejected += 1;
+      else if (r.payload?.data?.status === "rejected" || r.status === 409) counts.rejected += 1;
       else if (r.status === 202) counts.pending += 1;
       else counts.unexpected += 1;
     }
@@ -328,6 +339,7 @@ async function handleSimulateFlashSale(req, res) {
       success: true,
       data: {
         mode: durationSec > 0 ? "timed-flash-sale" : "flash-sale",
+        engineMode: engineMode || "cluster-default",
         productId,
         buyers: totalSent,
         requestedDurationSec: durationSec || null,
@@ -430,7 +442,7 @@ async function proxyApi(req, res) {
 
   const target = `${GATEWAY_ORIGIN}${req.url}`;
   const headers = {};
-  for (const key of ["content-type", "authorization", "idempotency-key", "x-request-id", "traceparent", "cookie"]) {
+  for (const key of ["content-type", "authorization", "idempotency-key", "x-engine-mode", "x-request-id", "traceparent", "cookie"]) {
     if (req.headers[key]) headers[key] = req.headers[key];
   }
   const controller = new AbortController();

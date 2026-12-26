@@ -106,6 +106,38 @@ code {
 .pill-dot { width: 7px; height: 7px; border-radius: 50%; }
 .dot-cyan { background: var(--cyan); box-shadow: 0 0 8px var(--cyan); }
 .dot-amber { background: var(--amber); box-shadow: 0 0 8px var(--amber); }
+.dot-purple { background: var(--purple); box-shadow: 0 0 8px var(--purple); }
+
+.engine-bar { display: flex; align-items: center; gap: 10px; flex-wrap: wrap; }
+.mode-switch {
+  display: inline-flex; padding: 3px; border-radius: 10px;
+  background: rgba(7, 11, 24, 0.85); border: 1px solid var(--border);
+}
+.mode-btn {
+  border: none; background: transparent; color: var(--muted); cursor: pointer;
+  padding: 5px 11px; border-radius: 7px; font-size: 0.76rem; font-weight: 600;
+  font-family: var(--font-sans); transition: all 0.2s;
+}
+.mode-btn.active {
+  background: linear-gradient(135deg, rgba(14, 165, 233, 0.28), rgba(16, 185, 129, 0.28));
+  color: #fff; border: 1px solid rgba(56, 189, 248, 0.45);
+}
+.cb-badge {
+  font-size: 0.65rem; padding: 1px 6px; border-radius: 5px; margin-left: 6px;
+  font-family: var(--font-mono); font-weight: 600;
+}
+.cb-closed { color: var(--green-bright); background: rgba(16, 185, 129, 0.12); }
+.cb-half_open { color: var(--amber); background: rgba(251, 191, 36, 0.15); }
+.cb-open { color: var(--rose); background: rgba(251, 113, 133, 0.18); }
+.check-row {
+  display: flex; align-items: center; gap: 8px; font-size: 0.82rem; color: var(--text-soft); cursor: pointer;
+}
+.check-row input { width: 16px; height: 16px; accent-color: var(--cyan); }
+.sim-controls select {
+  padding: 9px 11px; border-radius: 9px; border: 1px solid var(--border);
+  background: rgba(7, 11, 24, 0.92); color: var(--text); outline: none; font-size: 0.85rem;
+}
+.sim-controls select:focus { border-color: var(--cyan); }
 
 .status-pill {
   display: inline-flex; align-items: center; gap: 7px;

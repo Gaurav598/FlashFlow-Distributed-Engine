@@ -34,6 +34,10 @@ spec:
             - { name: AUTH_SERVICE_URL, value: "http://auth-service:3001/api/v1/auth" }
             - { name: STOCK_SERVICE_URL, value: "http://stock-service:3002/api/v1/stock" }
             - { name: ORDER_SERVICE_URL, value: "http://order-service:3003/api/v1/orders" }
+            - { name: REDIS_HOST, value: "redis" }
+            - { name: REDIS_PORT, value: "6379" }
+            - { name: ORDER_ENGINE_MODE, value: "sync" }
+            - { name: LOG_REQUESTS, value: "error" }
             - { name: JWT_ISSUER, value: "flashflow-auth" }
             - { name: JWT_AUDIENCE, value: "flashflow-api" }
           envFrom:

@@ -42,6 +42,9 @@
       <a id="prometheusLink" class="nav-pill hidden" href="http://localhost:9090" target="_blank" rel="noreferrer">
         <span class="pill-dot dot-amber"></span>Prometheus <code>:9090</code>
       </a>
+      <a id="jaegerLink" class="nav-pill hidden" href="http://localhost:16686" target="_blank" rel="noreferrer">
+        <span class="pill-dot dot-purple"></span>Jaeger <code>:16686</code>
+      </a>
       <span id="livePulse" class="status-pill status-locked">
         <span class="pulse-dot"></span>
         <span id="authStatus">Locked</span>
@@ -106,16 +109,23 @@
 
     <!-- Protected Workspace -->
     <div id="workspace" class="workspace hidden">
-      <!-- Cluster Health Strip -->
+      <!-- Cluster Health + Dual-Mode Engine Strip -->
       <section class="glass-card health-card animate-in" style="--delay: 0ms">
         <div class="card-head">
           <div class="head-title">
             <span class="section-icon icon-green">
               <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M22 12h-4l-3 9L9 3l-3 9H2"/></svg>
             </span>
-            <h2>Cluster Health</h2>
+            <h2>Cluster Health &amp; Circuit Breakers</h2>
           </div>
-          <span id="lastRefresh" class="muted mono">Syncing...</span>
+          <div class="engine-bar">
+            <span class="muted">Engine Mode:</span>
+            <div class="mode-switch" role="group" aria-label="Order Engine Mode">
+              <button id="modeSyncBtn" class="mode-btn active" type="button" data-mode="sync">Sync Saga</button>
+              <button id="modeFastBtn" class="mode-btn" type="button" data-mode="fast">⚡ Async Fast-Path</button>
+            </div>
+            <span id="lastRefresh" class="muted mono">Syncing...</span>
+          </div>
         </div>
         <div id="healthGrid" class="health-grid"></div>
       </section>
@@ -238,17 +248,24 @@
 
           <div class="preset-row mb">
             <span class="preset-label">Presets:</span>
-            <button type="button" class="preset-chip sim-preset" data-b="60" data-s="10" data-u="10" data-d="0">60 vs 10</button>
-            <button type="button" class="preset-chip sim-preset" data-b="500" data-s="50" data-u="20" data-d="0">500 vs 50</button>
-            <button type="button" class="preset-chip sim-preset" data-b="2000" data-s="500" data-u="25" data-d="0">2k vs 500</button>
-            <button type="button" class="preset-chip sim-preset" data-b="500" data-s="5000" data-u="20" data-d="15">Timed 15s</button>
+            <button type="button" class="preset-chip sim-preset" data-b="60" data-s="10" data-u="10" data-d="0" data-m="sync">Sync 60 vs 10</button>
+            <button type="button" class="preset-chip sim-preset" data-b="500" data-s="50" data-u="20" data-d="0" data-m="sync">Sync 500 vs 50</button>
+            <button type="button" class="preset-chip sim-preset" data-b="5000" data-s="1000" data-u="20" data-d="0" data-m="fast">⚡ Fast 5k vs 1k</button>
+            <button type="button" class="preset-chip sim-preset" data-b="1000" data-s="10000" data-u="20" data-d="10" data-m="fast">⚡ Fast Timed 10s</button>
           </div>
 
           <div class="sim-controls" style="grid-template-columns: repeat(2, 1fr);">
-            <label>Buyers (5–5,000)<input id="simBuyers" type="number" min="5" max="5000" value="60" class="mono" /></label>
+            <label>Buyers (Sync ≤5k, Fast ≤25k)<input id="simBuyers" type="number" min="5" max="25000" value="60" class="mono" /></label>
             <label>Stock (1–100,000)<input id="simStock" type="number" min="1" max="100000" value="10" class="mono" /></label>
             <label>User Pool (1–50)<input id="simUsers" type="number" min="1" max="50" value="10" class="mono" /></label>
             <label>Duration Sec (0 = off, 5–120)<input id="simDuration" type="number" min="0" max="120" value="0" class="mono" /></label>
+            <label style="grid-column: span 2;">Execution Engine
+              <select id="simEngineMode" class="mono">
+                <option value="">Cluster Default (uses toggle above)</option>
+                <option value="sync">Sync Saga (strict immediate MongoDB commit)</option>
+                <option value="fast">Async Fast-Path (Redis Lua + bulkWrite persister)</option>
+              </select>
+            </label>
           </div>
           <div id="simError" class="error-banner mt-sm hidden" role="alert"></div>
 
@@ -291,7 +308,7 @@
           <div class="inv-grid">
             <div class="metric-tile"><span>Mongo Qty</span><strong id="reconSold" class="mono">—</strong></div>
             <div class="metric-tile"><span>Outbox Queue</span><strong id="reconOutboxPending" class="mono">—</strong></div>
-            <div class="metric-tile"><span>Order Stream</span><strong id="reconStreamLen" class="mono">—</strong></div>
+            <div class="metric-tile"><span>Fast Stream</span><strong id="reconFastStreamLen" class="mono">—</strong></div>
             <div class="metric-tile"><span>Pay Stream</span><strong id="reconPayStreamLen" class="mono">—</strong></div>
           </div>
 
@@ -331,6 +348,48 @@
           </div>
         </section>
       </div>
+
+      <!-- Row 3: Flash Sale Scheduler & Virtual Waiting Room -->
+      <section class="glass-card animate-in" style="--delay: 240ms">
+        <div class="card-head">
+          <div class="head-title">
+            <span class="section-icon icon-cyan">
+              <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><circle cx="12" cy="12" r="10"/><polyline points="12 6 12 12 16 14"/></svg>
+            </span>
+            <h2>Flash Sale Scheduler &amp; Virtual Waiting Room</h2>
+          </div>
+          <span id="salePhaseBadge" class="status-pill status-ok mono">LIVE · No Limits</span>
+        </div>
+        <div class="two-col">
+          <form id="saleRulesForm" class="rules-form">
+            <p class="muted mb">Configure sale window, per-user purchase cap, and FIFO waiting-room gate for <code id="rulesProductLabel">phone-1</code> (enforced atomically in both Sync &amp; Fast paths).</p>
+            <div class="sim-controls" style="grid-template-columns: repeat(3, 1fr);">
+              <label>Max Per User (0 = off)<input id="ruleMaxPerUser" type="number" min="0" max="1000" value="0" class="mono" /></label>
+              <label>Starts In Sec (0 = now)<input id="ruleStartsIn" type="number" min="0" max="86400" value="0" class="mono" /></label>
+              <label>Ends In Sec (0 = never)<input id="ruleEndsIn" type="number" min="0" max="86400" value="0" class="mono" /></label>
+            </div>
+            <label class="check-row mt-sm">
+              <input id="ruleQueueRequired" type="checkbox" />
+              <span>Require Virtual Waiting Room Pass (Ticketmaster-style FIFO gate)</span>
+            </label>
+            <div class="btn-row mt-sm">
+              <button type="submit" class="btn btn-primary btn-sm">Apply Sale Rules</button>
+              <button id="clearRulesBtn" type="button" class="btn btn-ghost btn-sm">Reset Rules</button>
+            </div>
+            <div id="rulesMsg" class="status-msg"></div>
+          </form>
+
+          <div class="queue-panel">
+            <p class="muted mb">Admit queued buyers in FIFO order with a temporary checkout pass for <code id="queueProductLabel">phone-1</code>.</p>
+            <div class="inline-form">
+              <input id="admitCountInput" type="number" min="1" max="10000" value="50" placeholder="Buyers to admit" class="mono" />
+              <input id="admitTtlInput" type="number" min="10" max="3600" value="120" placeholder="Pass TTL (sec)" class="mono" />
+              <button id="admitQueueBtn" type="button" class="btn btn-secondary btn-sm">Admit Next Batch</button>
+            </div>
+            <div id="queueMsg" class="status-msg"></div>
+          </div>
+        </div>
+      </section>
     </div>
   </main>
 

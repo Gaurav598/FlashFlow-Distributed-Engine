@@ -1,6 +1,7 @@
 import { Router } from "express";
 import {
   cancelOrderProxy,
+  createFastOrderDirect,
   createOrderProxy,
   getOrderEventsProxy,
   getOrderProxy,
@@ -13,6 +14,7 @@ const router = Router();
 router.use(verifyJWT);
 router.post("/", createOrderProxy);
 router.post("/create", createOrderProxy);
+router.post("/fast", createFastOrderDirect);
 router.get("/", listOrdersProxy);
 router.get("/events/stream", requireRole("admin"), getOrderEventsProxy);
 router.get("/reconciliation/:productId", requireRole("admin"), getReconciliationProxy);
