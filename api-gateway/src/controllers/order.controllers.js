@@ -20,7 +20,11 @@ const createOrderProxy = AsyncHandler(async (req, res) => {
     headers: trustedHeaders(req.user),
     body: { userId: String(req.user.sub || req.user._id) },
   });
-  if (admission.status !== 200) return res.status(admission.status).json(admission.data);
+  if (admission.status !== 200) {
+    const retryAfter = admission.headers.get("retry-after");
+    if (retryAfter) res.setHeader("Retry-After", retryAfter);
+    return res.status(admission.status).json(admission.data);
+  }
   return proxy(req, res, "/", "POST");
 });
 const listOrdersProxy = AsyncHandler((req, res) => proxy(req, res, "/"));

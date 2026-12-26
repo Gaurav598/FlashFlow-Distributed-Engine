@@ -1,9 +1,6 @@
 import mongoose, { Schema } from "mongoose";
-import dotenv from "dotenv";
 import bcrypt from "bcrypt";
 import jwt from "jsonwebtoken";
-
-dotenv.config()
 
 const userSchema = new Schema(
   {
@@ -53,7 +50,7 @@ userSchema.methods.generateAccessToken = function () {
     },
     process.env.ACCESS_TOKEN_SECRET,
     {
-      expiresIn: process.env.ACCESS_TOKEN_EXPIRY,
+      expiresIn: process.env.ACCESS_TOKEN_EXPIRY || "1h",
       subject: String(this._id),
       issuer: process.env.JWT_ISSUER || "flashflow-auth",
       audience: process.env.JWT_AUDIENCE || "flashflow-api",

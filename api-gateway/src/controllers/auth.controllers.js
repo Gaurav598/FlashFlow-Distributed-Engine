@@ -15,8 +15,10 @@ const loginProxy = AsyncHandler(async (req, res) => {
     method: "POST",
     body: req.body,
   });
-  const cookie = response.headers.get("set-cookie");
-  if (cookie) res.setHeader("Set-Cookie", cookie);
+  const cookies = typeof response.headers.getSetCookie === "function"
+    ? response.headers.getSetCookie()
+    : [response.headers.get("set-cookie")].filter(Boolean);
+  if (cookies.length > 0) res.setHeader("Set-Cookie", cookies);
   return res.status(response.status).json(response.data);
 });
 

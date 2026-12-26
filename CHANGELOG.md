@@ -36,6 +36,12 @@
 ### Integration review fixes
 
 - Guarded the stock expiry sweeper against spinning forever when due reservations reference a missing inventory key (track `removed` count, prevent overlapping ticks, cap batches per tick).
-- Prevented `order-saga.service.js` from overwriting `cancel_pending` back to `reserved` when cancellation races an in-flight lease.
-- Added explicit `runAsUser: 999` / `runAsGroup: 999` to `K8s/mongodb.yaml` and `K8s/redis.yaml` so `runAsNonRoot: true` works with images whose default metadata user is root.
+- Prevented `order-saga.service.js` from overwriting `cancel_pending` back to `reserved` when cancellation races an in-flight lease, and added a defensive check on reservation state plus retry handling when an already-`reserved` order sees `PRODUCT_NOT_FOUND` after Redis loss.
+- Mapped `STALE_LEASE` (`409`) and `INVALID_QUANTITY` (`400`) properly in `stock-service` `/reservations` (preventing stale-lease responses from being returned as HTTP `200`).
+- Fixed `order-service` `cancelOrder` to return `409` when a racing commit confirms the order and `200` when the order is already rejected.
+- Forwarded `Retry-After` from `stock-service` admission control through `api-gateway` on `429`, hardened case-insensitive `Bearer` parsing, trimmed multi-origin `CORS_ORIGIN`, validated reconciliation totals, and switched `api-gateway` to native `fetch`.
+- Added constant-time dummy bcrypt verification on unknown-email login, enforced bcrypt's 72-byte max password length, and ensured `User.init()` runs before admin bootstrap.
+- Switched `order-service` unique `reservationId` and `(userId, idempotencyKey)` indexes to partial unique indexes (`$type: "string"`) so upgrades against pre-existing MongoDB data do not crash on legacy documents; replaced deprecated Mongoose `{ new: true }` with `{ returnDocument: "after" }`.
+- Upgraded Docker base images to `node:24-alpine` and `redis:8-alpine` (keeping `mongo:7.0` for data-volume compatibility), removed unused `cors`/`node-fetch`/`cookie-parser` dependencies, upgraded `express` (`5.3.0`), `mongoose` (`9.13.6`), `dotenv` (`18.0.10`), `ioredis` (`5.11.1`), and patched all transitive lockfile advisories to 0 vulnerabilities.
+- Replaced deprecated `kubernetes.io/ingress.class` annotation with `spec.ingressClassName: nginx`, and added explicit `runAsUser: 999` / `runAsGroup: 999` to `K8s/mongodb.yaml` and `K8s/redis.yaml` so `runAsNonRoot: true` works cleanly.
 - Updated `scripts/e2e-test.js` and `scripts/stress-test.js` to accept HTTP `200` on already-confirmed duplicate requests and to retry `429` admission responses honoring `Retry-After` in E2E.

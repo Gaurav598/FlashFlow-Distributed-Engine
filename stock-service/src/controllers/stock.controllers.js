@@ -81,18 +81,20 @@ const reserveStock = AsyncHandler(async (req, res) => {
   });
 
   const statusByCode = {
+    INVALID_QUANTITY: 400,
     PRODUCT_NOT_FOUND: 404,
     OUT_OF_STOCK: 409,
+    STALE_LEASE: 409,
     IDEMPOTENCY_CONFLICT: 409,
     IDEMPOTENCY_ORPHANED: 409,
     RESERVATION_ID_CONFLICT: 409,
   };
-  const status = statusByCode[result.code] || 200;
-  if (status !== 200) {
-    return res.status(status).json(new ApiResponse(status, result, result.code));
+  if (result.code === "RESERVED" || result.code === "DUPLICATE") {
+    const successStatus = result.code === "RESERVED" ? 201 : 200;
+    return res.status(successStatus).json(new ApiResponse(successStatus, result, result.code));
   }
-  const successStatus = result.code === "RESERVED" ? 201 : 200;
-  return res.status(successStatus).json(new ApiResponse(successStatus, result, result.code));
+  const errorStatus = statusByCode[result.code] || 409;
+  return res.status(errorStatus).json(new ApiResponse(errorStatus, result, result.code));
 });
 
 const confirmReservation = AsyncHandler(async (req, res) => {

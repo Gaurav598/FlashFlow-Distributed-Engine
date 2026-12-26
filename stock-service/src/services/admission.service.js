@@ -14,8 +14,8 @@ end
 
 global_count = redis.call('INCR', KEYS[1])
 user_count = redis.call('INCR', KEYS[2])
-if global_count == 1 then redis.call('PEXPIRE', KEYS[1], window_ms) end
-if user_count == 1 then redis.call('PEXPIRE', KEYS[2], window_ms) end
+if global_count == 1 or redis.call('PTTL', KEYS[1]) < 0 then redis.call('PEXPIRE', KEYS[1], window_ms) end
+if user_count == 1 or redis.call('PTTL', KEYS[2]) < 0 then redis.call('PEXPIRE', KEYS[2], window_ms) end
 return cjson.encode({admitted=true, globalCount=global_count, userCount=user_count})
 `;
 

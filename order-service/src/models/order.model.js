@@ -7,7 +7,7 @@ const orderSchema = new Schema(
     productId: { type: String, required: true },
     quantity: { type: Number, required: true, min: 1 },
     idempotencyKey: { type: String, required: true },
-    reservationId: { type: String, required: true, unique: true },
+    reservationId: { type: String, required: true },
     status: {
       type: String,
       enum: AvailableOrderStatus,
@@ -27,7 +27,14 @@ const orderSchema = new Schema(
   { timestamps: true, optimisticConcurrency: true },
 );
 
-orderSchema.index({ userId: 1, idempotencyKey: 1 }, { unique: true });
+orderSchema.index(
+  { reservationId: 1 },
+  { unique: true, partialFilterExpression: { reservationId: { $type: "string" } } },
+);
+orderSchema.index(
+  { userId: 1, idempotencyKey: 1 },
+  { unique: true, partialFilterExpression: { idempotencyKey: { $type: "string" } } },
+);
 orderSchema.index({ status: 1, nextAttemptAt: 1, lockedUntil: 1 });
 
 export const Order = mongoose.model("Order", orderSchema);

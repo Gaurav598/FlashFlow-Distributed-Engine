@@ -1,3 +1,4 @@
+import bcrypt from "bcrypt";
 import { User } from "../models/user.model.js";
 import { ApiError } from "../utils/api-error.js";
 import { ApiResponse } from "../utils/api-response.js";
@@ -6,13 +7,20 @@ import jwt from "jsonwebtoken";
 
 const EMAIL = /^[^\s@]+@[^\s@]+\.[^\s@]+$/;
 const USERNAME = /^[a-zA-Z0-9_.-]{3,40}$/;
+const DUMMY_PASSWORD_HASH = await bcrypt.hash("flashflow-timing-guard-placeholder", 10);
 
 const registerUser = AsyncHandler(async (req, res) => {
   const email = req.body?.email?.trim().toLowerCase();
   const username = req.body?.username?.trim().toLowerCase();
   const password = req.body?.password;
-  if (!EMAIL.test(email || "") || !USERNAME.test(username || "") || typeof password !== "string" || password.length < 10) {
-    throw new ApiError(400, "Valid email, username, and password of at least 10 characters are required");
+  if (
+    !EMAIL.test(email || "")
+    || !USERNAME.test(username || "")
+    || typeof password !== "string"
+    || password.length < 10
+    || Buffer.byteLength(password, "utf8") > 72
+  ) {
+    throw new ApiError(400, "Valid email, username, and password (10-72 bytes) are required");
   }
 
   const existedUser = await User.findOne({ $or: [{ email }, { username }] });
@@ -31,7 +39,9 @@ const loginUser = AsyncHandler(async (req, res) => {
   }
 
   const user = await User.findOne({ email });
-  const valid = user ? await user.isPasswordCorrect(password) : false;
+  const valid = user
+    ? await user.isPasswordCorrect(password)
+    : await bcrypt.compare(password, DUMMY_PASSWORD_HASH).then(() => false);
   if (!valid) throw new ApiError(401, "Invalid user credentials");
 
   const accessToken = user.generateAccessToken();

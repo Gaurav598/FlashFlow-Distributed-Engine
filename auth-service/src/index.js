@@ -2,6 +2,7 @@ import "dotenv/config";
 import mongoose from "mongoose";
 import connectDB from "./db/index.js";
 import { app } from "./app.js";
+import { User } from "./models/user.model.js";
 import { bootstrapAdmin } from "./services/admin-bootstrap.service.js";
 
 if (!process.env.ACCESS_TOKEN_SECRET || process.env.ACCESS_TOKEN_SECRET.length < 32) {
@@ -12,6 +13,7 @@ if (!process.env.GATEWAY_SERVICE_SECRET || process.env.GATEWAY_SERVICE_SECRET.le
 }
 
 await connectDB();
+await User.init();
 await bootstrapAdmin();
 const PORT = process.env.PORT || 3001;
 const server = app.listen(PORT, () => console.log(`Auth Service running on port : ${PORT}`));

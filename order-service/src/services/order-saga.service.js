@@ -26,7 +26,7 @@ async function ownedUpdate(order, update, extraFilter = {}) {
   const updated = await Order.findOneAndUpdate(
     { ...ownership(order), ...extraFilter },
     update,
-    { new: true },
+    { returnDocument: "after" },
   );
   return updated || Order.findById(order._id);
 }
@@ -94,6 +94,10 @@ async function execute(order) {
   try {
     reservation = await stockClient.reserve(order);
   } catch (error) {
+    if (error instanceof StockServiceError && error.code === "PRODUCT_NOT_FOUND"
+      && order.status === OrderStatusEnum.RESERVED) {
+      return scheduleRetry(order, error);
+    }
     if (error instanceof StockServiceError && [
       "OUT_OF_STOCK",
       "PRODUCT_NOT_FOUND",
@@ -107,13 +111,16 @@ async function execute(order) {
     return scheduleRetry(order, error);
   }
 
-  if (["RELEASED", "EXPIRED"].includes(reservation.state)) {
+  if (["RELEASED", "EXPIRED"].includes(reservation?.state)) {
     return updateTerminal(order, OrderStatusEnum.REJECTED, {
       terminalReason: `RESERVATION_${reservation.state}`,
     });
   }
-  if (reservation.state === "COMMITTED") {
+  if (reservation?.state === "COMMITTED") {
     return updateTerminal(order, OrderStatusEnum.CONFIRMED, { confirmedAt: new Date() });
+  }
+  if (reservation?.state !== "RESERVED") {
+    return scheduleRetry(order, new Error("Unexpected reservation state"));
   }
 
   order = await ownedUpdate(
@@ -172,7 +179,7 @@ export async function processOrder(orderId) {
   const leased = await Order.findOneAndUpdate(
     { _id: orderId, status: { $in: RECOVERABLE }, lockedUntil: { $lte: now } },
     leaseUpdate(now),
-    { new: true },
+    { returnDocument: "after" },
   );
   if (!leased) return Order.findById(orderId);
   return execute(leased);
@@ -187,7 +194,7 @@ export async function processNextDueOrder() {
       lockedUntil: { $lte: now },
     },
     leaseUpdate(now),
-    { new: true, sort: { nextAttemptAt: 1 } },
+    { returnDocument: "after", sort: { nextAttemptAt: 1 } },
   );
   if (!leased) return null;
   return execute(leased);

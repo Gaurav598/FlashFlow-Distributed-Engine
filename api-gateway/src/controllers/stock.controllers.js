@@ -24,12 +24,20 @@ const reconcileStockProxy = AsyncHandler(async (req, res) => {
     headers: trustedHeaders(req.user),
   });
   if (durable.status !== 200) return res.status(durable.status).json(durable.data);
+  const soldQuantity = durable.data?.data?.confirmedSoldQuantity;
+  if (!Number.isSafeInteger(soldQuantity) || soldQuantity < 0) {
+    return res.status(502).json({
+      success: false,
+      statusCode: 502,
+      message: "Invalid reconciliation totals from order service",
+    });
+  }
   const response = await serviceRequest(`${config.stockServiceUrl}/products/${productId}/reconcile`, {
     method: "POST",
     headers: trustedHeaders(req.user),
     body: {
       totalQuantity: req.body?.totalQuantity,
-      soldQuantity: durable.data.data.confirmedSoldQuantity,
+      soldQuantity,
     },
   });
   return res.status(response.status).json(response.data);

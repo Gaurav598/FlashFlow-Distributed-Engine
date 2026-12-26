@@ -11,7 +11,7 @@ services:
     networks: [flash-sale-net]
 
   redis:
-    image: redis:7.4-alpine
+    image: redis:8-alpine
     command: ["redis-server", "--appendonly", "yes", "--appendfsync", "everysec", "--requirepass", "${REDIS_PASSWORD}"]
     volumes:
       - redis_data:/data

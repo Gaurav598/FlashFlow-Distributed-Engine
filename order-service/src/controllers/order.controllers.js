@@ -16,8 +16,11 @@ function publicOrder(order) {
     quantity: order.quantity,
     status: order.status,
     terminalReason: order.terminalReason,
-    lastError: order.status === OrderStatusEnum.PENDING || order.status === OrderStatusEnum.RESERVED
-      ? order.lastError : undefined,
+    lastError: [
+      OrderStatusEnum.PENDING,
+      OrderStatusEnum.RESERVED,
+      OrderStatusEnum.CANCEL_PENDING,
+    ].includes(order.status) ? order.lastError : undefined,
     createdAt: order.createdAt,
     updatedAt: order.updatedAt,
   };
@@ -95,7 +98,7 @@ const cancelOrder = AsyncHandler(async (req, res) => {
       status: { $in: [OrderStatusEnum.PENDING, OrderStatusEnum.RESERVED, OrderStatusEnum.CANCEL_PENDING] },
     },
     { $set: { cancellationRequested: true, status: OrderStatusEnum.CANCEL_PENDING, nextAttemptAt: new Date() } },
-    { new: true },
+    { returnDocument: "after" },
   );
   if (!order) {
     order = await Order.findOne({ _id: req.params.orderId, userId: req.auth.userId });
@@ -107,9 +110,20 @@ const cancelOrder = AsyncHandler(async (req, res) => {
   }
 
   order = await processOrder(order._id);
-  const status = order.status === OrderStatusEnum.CANCELLED ? 200 : 202;
-  return res.status(status).json(new ApiResponse(status, publicOrder(order),
-    status === 200 ? "Order cancelled" : "Cancellation pending"));
+  if (order.status === OrderStatusEnum.CONFIRMED) {
+    return res.status(409).json(new ApiResponse(
+      409,
+      publicOrder(order),
+      "Confirmed orders cannot be cancelled by reservation release",
+    ));
+  }
+  if (order.status === OrderStatusEnum.CANCELLED) {
+    return res.status(200).json(new ApiResponse(200, publicOrder(order), "Order cancelled"));
+  }
+  if (order.status === OrderStatusEnum.REJECTED) {
+    return res.status(200).json(new ApiResponse(200, publicOrder(order), "Order is already terminal"));
+  }
+  return res.status(202).json(new ApiResponse(202, publicOrder(order), "Cancellation pending"));
 });
 
 const getReconciliationState = AsyncHandler(async (req, res) => {

@@ -1,4 +1,3 @@
-import fetch from "node-fetch";
 import { config } from "../config/config.js";
 import { ApiError } from "./api-error.js";
 

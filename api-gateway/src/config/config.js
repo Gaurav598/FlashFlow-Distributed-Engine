@@ -1,10 +1,12 @@
 import dotenv from "dotenv";
 dotenv.config();
 
+const parsedTimeout = Number(process.env.REQUEST_TIMEOUT_MS);
+
 const _config = {
     port: process.env.PORT || 3000,
     corsOrigin: process.env.CORS_ORIGIN || "*",
-    requestTimeoutMs: Number(process.env.REQUEST_TIMEOUT_MS || 3000),
+    requestTimeoutMs: Number.isFinite(parsedTimeout) && parsedTimeout > 0 ? parsedTimeout : 3000,
     gatewayServiceSecret: process.env.GATEWAY_SERVICE_SECRET,
     jwtSecret: process.env.ACCESS_TOKEN_SECRET,
     jwtIssuer: process.env.JWT_ISSUER || "flashflow-auth",
