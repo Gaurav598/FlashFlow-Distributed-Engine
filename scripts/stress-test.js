@@ -46,7 +46,8 @@ export function setup() {
   const adminPassword = __ENV.ADMIN_PASSWORD;
   if (!adminEmail || !adminPassword) throw new Error("ADMIN_EMAIL and ADMIN_PASSWORD are required");
   const adminToken = login(adminEmail, adminPassword);
-  const runProductId = `${productId}-${Date.now()}`;
+  const runId = Date.now();
+  const runProductId = `${productId}-${runId}`;
   const initialized = http.put(`${baseUrl}/stock/products/${runProductId}`,
     JSON.stringify({ quantity: stock }), jsonHeaders(adminToken));
   if (initialized.status !== 200) throw new Error(`Stock initialization failed: ${initialized.status}`);
@@ -57,12 +58,15 @@ export function setup() {
     username: __ENV.USERNAME || "k6-buyer",
     email: userEmail,
     password: userPassword,
-  }), { headers: { "Content-Type": "application/json" } });
-  return { userToken: login(userEmail, userPassword), adminToken, productId: runProductId };
+  }), {
+    headers: { "Content-Type": "application/json" },
+    responseCallback: http.expectedStatuses(201, 409),
+  });
+  return { userToken: login(userEmail, userPassword), adminToken, productId: runProductId, runId };
 }
 
 export default function (data) {
-  const key = `k6-${exec.scenario.iterationInTest}`;
+  const key = `k6-${data.runId}-${exec.scenario.iterationInTest}`;
   const params = jsonHeaders(data.userToken, { "Idempotency-Key": key });
   params.responseCallback = http.expectedStatuses(200, 201, 202, 409, 429);
   const response = http.post(`${baseUrl}/orders`, JSON.stringify({ productId: data.productId, quantity: 1 }), params);
