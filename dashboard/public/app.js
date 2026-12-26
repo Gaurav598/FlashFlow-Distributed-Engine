@@ -265,6 +265,8 @@ document.querySelectorAll(".sim-preset").forEach((btn) => {
     $("simBuyers").value = btn.dataset.b;
     $("simStock").value = btn.dataset.s;
     $("simUsers").value = btn.dataset.u;
+    $("simDuration").value = btn.dataset.d ?? "0";
+    $("simError").classList.add("hidden");
   });
 });
 
@@ -429,31 +431,61 @@ function renderDupResult(d) {
   $("simOutput").textContent = JSON.stringify(d, null, 2);
 }
 
-// Single-request server-side Flash Sale simulation (never freezes Chrome!)
+// Single-request server-side Flash Sale simulation (strict validation, optional timed mode)
 $("runSimBtn").addEventListener("click", async () => {
   if (!state.adminToken) return;
-  const buyers = Number($("simBuyers").value) || 60;
-  const stock = Number($("simStock").value) || 10;
-  const userPool = Number($("simUsers").value) || 10;
+  const errEl = $("simError");
+  errEl.classList.add("hidden");
 
-  setSimRunning(true, `Running ${buyers} buyers vs ${stock} stock server-side…`);
+  const buyers = Number($("simBuyers").value);
+  const stock = Number($("simStock").value);
+  const userPool = Number($("simUsers").value);
+  const durationSec = Number($("simDuration").value || 0);
+
+  if (!Number.isInteger(stock) || stock < 1 || stock > 100000) {
+    errEl.textContent = "Stock must be an integer between 1 and 100,000.";
+    errEl.classList.remove("hidden");
+    return;
+  }
+  if (!Number.isInteger(userPool) || userPool < 1 || userPool > 50) {
+    errEl.textContent = "User Pool must be an integer between 1 and 50.";
+    errEl.classList.remove("hidden");
+    return;
+  }
+  if (!Number.isInteger(durationSec) || (durationSec !== 0 && (durationSec < 5 || durationSec > 120))) {
+    errEl.textContent = "Duration must be 0 (fixed buyers mode) or between 5 and 120 seconds.";
+    errEl.classList.remove("hidden");
+    return;
+  }
+  if (durationSec === 0 && (!Number.isInteger(buyers) || buyers < 5 || buyers > 5000)) {
+    errEl.textContent = "Buyers must be between 5 and 5,000 in dashboard mode (use k6 in terminal for 200k+ requests).";
+    errEl.classList.remove("hidden");
+    return;
+  }
+
+  const label = durationSec > 0
+    ? `Running timed ${durationSec}s wave vs ${stock.toLocaleString()} stock server-side…`
+    : `Running ${buyers.toLocaleString()} buyers vs ${stock.toLocaleString()} stock server-side…`;
+  setSimRunning(true, label);
   try {
     const { status, payload } = await api("/dashboard/simulate/flash-sale", {
       method: "POST",
-      body: { buyers, stock, userPool },
+      body: { buyers, stock, userPool, durationSec },
     });
     if (status === 401 || status === 403) {
       forceSignOut("Session expired. Please sign in again.");
       return;
     }
     if (status !== 200 || !payload?.data) {
+      errEl.textContent = payload?.message || `Simulation failed (HTTP ${status})`;
+      errEl.classList.remove("hidden");
       toast(payload?.message || `Simulation failed (${status})`, "err");
       return;
     }
     state.productId = payload.data.productId;
     $("productIdInput").value = payload.data.productId;
     renderFlashResult(payload.data);
-    toast(`Flash sale done — ${payload.data.counts.confirmed} sold (${payload.data.rps} RPS)`);
+    toast(`Done — ${payload.data.counts.confirmed.toLocaleString()} confirmed (${payload.data.rps} RPS)`);
     await refreshAll();
   } finally {
     setSimRunning(false);

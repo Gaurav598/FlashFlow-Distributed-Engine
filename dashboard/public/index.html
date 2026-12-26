@@ -234,20 +234,23 @@
             </div>
             <span class="status-pill status-cyan">Server-Side Engine</span>
           </div>
-          <p class="muted mb">Executes inside Node.js directly on the Docker network so your browser never hangs — even at 500 concurrent buyers.</p>
+          <p class="muted mb">Executes inside Node.js directly on the Docker network so Chrome never hangs. Inputs are validated strictly (no silent clamping).</p>
 
           <div class="preset-row mb">
             <span class="preset-label">Presets:</span>
-            <button type="button" class="preset-chip sim-preset" data-b="60" data-s="10" data-u="10">60 vs 10</button>
-            <button type="button" class="preset-chip sim-preset" data-b="200" data-s="25" data-u="15">200 vs 25</button>
-            <button type="button" class="preset-chip sim-preset" data-b="500" data-s="50" data-u="20">500 vs 50</button>
+            <button type="button" class="preset-chip sim-preset" data-b="60" data-s="10" data-u="10" data-d="0">60 vs 10</button>
+            <button type="button" class="preset-chip sim-preset" data-b="500" data-s="50" data-u="20" data-d="0">500 vs 50</button>
+            <button type="button" class="preset-chip sim-preset" data-b="2000" data-s="500" data-u="25" data-d="0">2k vs 500</button>
+            <button type="button" class="preset-chip sim-preset" data-b="500" data-s="5000" data-u="20" data-d="15">Timed 15s</button>
           </div>
 
-          <div class="sim-controls">
-            <label>Buyers<input id="simBuyers" type="number" min="5" max="500" value="60" class="mono" /></label>
-            <label>Stock<input id="simStock" type="number" min="1" max="5000" value="10" class="mono" /></label>
-            <label>User Pool<input id="simUsers" type="number" min="1" max="25" value="10" class="mono" /></label>
+          <div class="sim-controls" style="grid-template-columns: repeat(2, 1fr);">
+            <label>Buyers (5–5,000)<input id="simBuyers" type="number" min="5" max="5000" value="60" class="mono" /></label>
+            <label>Stock (1–100,000)<input id="simStock" type="number" min="1" max="100000" value="10" class="mono" /></label>
+            <label>User Pool (1–50)<input id="simUsers" type="number" min="1" max="50" value="10" class="mono" /></label>
+            <label>Duration Sec (0 = off, 5–120)<input id="simDuration" type="number" min="0" max="120" value="0" class="mono" /></label>
           </div>
+          <div id="simError" class="error-banner mt-sm hidden" role="alert"></div>
 
           <div class="btn-row mt">
             <button id="runSimBtn" class="btn btn-primary btn-shimmer" type="button">Launch Flash Sale</button>

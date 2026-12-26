@@ -230,9 +230,23 @@ async function handleSimulateFlashSale(req, res) {
     return sendJson(res, 400, { success: false, message: "Invalid JSON body" });
   }
 
-  const buyers = Math.min(500, Math.max(5, Math.floor(Number(body.buyers) || 60)));
-  const stock = Math.min(5000, Math.max(1, Math.floor(Number(body.stock) || 10)));
-  const userPool = Math.min(25, Math.max(1, Math.floor(Number(body.userPool) || 10)));
+  const buyers = Number(body.buyers);
+  const stock = Number(body.stock);
+  const userPool = Number(body.userPool);
+  const durationSec = body.durationSec === undefined || body.durationSec === "" ? 0 : Number(body.durationSec);
+
+  if (!Number.isInteger(stock) || stock < 1 || stock > 100_000) {
+    return sendJson(res, 400, { success: false, message: "Stock must be an integer between 1 and 100,000." });
+  }
+  if (!Number.isInteger(userPool) || userPool < 1 || userPool > 50) {
+    return sendJson(res, 400, { success: false, message: "User Pool must be an integer between 1 and 50 (each user triggers bcrypt signup + login)." });
+  }
+  if (!Number.isInteger(durationSec) || (durationSec !== 0 && (durationSec < 5 || durationSec > 120))) {
+    return sendJson(res, 400, { success: false, message: "Duration must be 0 (fixed buyers mode) or an integer between 5 and 120 seconds." });
+  }
+  if (durationSec === 0 && (!Number.isInteger(buyers) || buyers < 5 || buyers > 5_000)) {
+    return sendJson(res, 400, { success: false, message: "Buyers must be an integer between 5 and 5,000 in dashboard mode (use k6 in terminal for 200k+ requests)." });
+  }
 
   simulationRunning = true;
   try {
@@ -253,20 +267,46 @@ async function handleSimulateFlashSale(req, res) {
       return sendJson(res, 500, { success: false, message: "Could not provision simulation buyers" });
     }
 
-    const jobs = Array.from({ length: buyers }, (_, i) => i);
     const waveStart = performance.now();
-    const results = await runPool(jobs, 40, (i) =>
-      gatewayJson("/api/v1/orders", {
-        method: "POST",
-        headers: {
-          authorization: `Bearer ${tokens[i % tokens.length]}`,
-          "idempotency-key": `sim-${runId}-${i}`,
-        },
-        body: { productId, quantity: 1 },
-        timeoutMs: 10_000,
-      }),
-    );
+    let results;
+    if (durationSec > 0) {
+      const deadline = Date.now() + durationSec * 1000;
+      const collected = [];
+      let seq = 0;
+      const workers = Array.from({ length: 40 }, async () => {
+        while (Date.now() < deadline) {
+          const i = seq;
+          seq += 1;
+          const r = await gatewayJson("/api/v1/orders", {
+            method: "POST",
+            headers: {
+              authorization: `Bearer ${tokens[i % tokens.length]}`,
+              "idempotency-key": `sim-${runId}-${i}`,
+            },
+            body: { productId, quantity: 1 },
+            timeoutMs: 10_000,
+          });
+          collected.push(r);
+        }
+      });
+      await Promise.all(workers);
+      results = collected;
+    } else {
+      const jobs = Array.from({ length: buyers }, (_, i) => i);
+      results = await runPool(jobs, 40, (i) =>
+        gatewayJson("/api/v1/orders", {
+          method: "POST",
+          headers: {
+            authorization: `Bearer ${tokens[i % tokens.length]}`,
+            "idempotency-key": `sim-${runId}-${i}`,
+          },
+          body: { productId, quantity: 1 },
+          timeoutMs: 10_000,
+        }),
+      );
+    }
     const durationMs = Math.max(1, Math.round(performance.now() - waveStart));
+    const totalSent = results.length;
 
     const counts = { confirmed: 0, rejected: 0, rateLimited: 0, pending: 0, unexpected: 0 };
     const latencies = [];
@@ -287,15 +327,16 @@ async function handleSimulateFlashSale(req, res) {
     return sendJson(res, 200, {
       success: true,
       data: {
-        mode: "flash-sale",
+        mode: durationSec > 0 ? "timed-flash-sale" : "flash-sale",
         productId,
-        buyers,
+        buyers: totalSent,
+        requestedDurationSec: durationSec || null,
         stock,
         userPool: tokens.length,
         durationMs,
-        rps: Number(((buyers / durationMs) * 1000).toFixed(1)),
+        rps: Number(((totalSent / durationMs) * 1000).toFixed(1)),
         latency: {
-          avgMs: Number((latencies.reduce((a, b) => a + b, 0) / latencies.length).toFixed(1)),
+          avgMs: Number((latencies.reduce((a, b) => a + b, 0) / Math.max(1, latencies.length)).toFixed(1)),
           p50Ms: percentile(latencies, 50),
           p95Ms: percentile(latencies, 95),
           maxMs: Number((latencies[latencies.length - 1] || 0).toFixed(1)),
