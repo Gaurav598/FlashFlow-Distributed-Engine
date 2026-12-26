@@ -1,6 +1,6 @@
 # 08 — Load Testing
 
-> Historical, self-reported benchmark notes for the old implementation. They are not evidence for the current engine. See the root `PERFORMANCE_REPORT.md`.
+> **Updated Benchmarks:** For current verified **11,541–15,377 RPS** Dual-Mode benchmarks (Sync Saga `362 RPS` vs Async Fast-Path `15,377 RPS`, 40,000 unique users / 300,000 requests, and 600,000-request burst with 0 overselling), see the authoritative root **[`PERFORMANCE_REPORT.md`](../PERFORMANCE_REPORT.md)** and **[`TEST_REPORT.md`](../TEST_REPORT.md)**. The notes below are kept only as historical context from the pre-upgrade implementation.
 
 > Source: results reported in `README.md`. I have not independently verified these numbers — treat them as the project's self-reported test results and re-run the k6 scripts yourself if you need to confirm them for a report or presentation.
 

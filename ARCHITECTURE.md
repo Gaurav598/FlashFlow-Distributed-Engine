@@ -4,109 +4,82 @@
 
 ```mermaid
 flowchart LR
-  C[Client] -->|HTTPS / JWT| G[API gateway]
-  G -->|gateway credential| A[Auth service]
-  G -->|gateway credential + verified user| O[Order service]
-  G -->|gateway credential| S[Stock service]
-  O -->|order credential + fenced lease| S
+  C[Client / k6] -->|HTTP / JWT| LB["Nginx LB (:3000, least_conn)"]
+  LB -->|keepalive 512| G["api-gateway (6x replicas)"]
+  G -->|Fast Path: EVALSHA| R[(Redis 8 AOF)]
+  G -->|Circuit Breaker + Gateway Secret| A[auth-service]
+  G -->|Circuit Breaker + Verified User| O[order-service]
+  G -->|Circuit Breaker + Gateway Secret| S[stock-service]
+  O -->|Order Secret + Fenced Lease| S
+  O -->|bulkWrite / Saga / Outbox| OM[(MongoDB order_db)]
+  O -->|XREADGROUP / XADD| R
   A --> AM[(MongoDB auth_db)]
-  O --> OM[(MongoDB order_db)]
-  S --> R[(Redis AOF)]
+  S --> R
+  G -.->|OTLP HTTP 5% sampled| J["Jaeger (:16686)"]
+  P["Prometheus (:9090, DNS SD)"] -.->|scrape /metrics| G
+  P -.->|scrape /metrics| A
+  P -.->|scrape /metrics| O
+  P -.->|scrape /metrics| S
+  GR["Grafana (:3005)"] -.-> P
+  D["Control Plane Dashboard (:8080)"] --> LB
 ```
 
-Only the gateway is externally published. The gateway strips caller-supplied service and identity headers, verifies JWT signature, algorithm, issuer, audience, and expiry, and injects the verified subject and role. The gateway and order service use different service credentials. Stock routes authorize the exact calling service: gateway routes cover admission and inventory administration; order routes cover reservation transitions.
+Only the Nginx load balancer (`:3000`), Control Plane Dashboard (`:8080`), Prometheus (`:9090`), Grafana (`:3005`), and Jaeger (`:16686`) are published locally. MongoDB, Redis, and internal services stay on the private Docker / Kubernetes network.
+
+The API Gateway strips caller-supplied `x-user-*` and `x-service-*` headers, verifies JWT signature, algorithm (`HS256`), issuer, audience, and expiry (with a bounded 65,536-entry verified-token cache for high-RPS throughput), and injects trusted identity headers. Separate 32+ character credentials protect gateway-to-service and order-to-stock calls.
+
+## Dual-mode execution engine
+
+FlashFlow supports switching live between two engines sharing the exact same Redis keyspace (`ff:inventory:<productId>`, `ff:reservation:<orderId>`, `ff:idempotency:<userId>:<key>`):
+
+| Mode | Trigger | Hot Path | Throughput (Local Verified) | Durability |
+|---|---|---|---|---|
+| **Sync Reservation Saga** | `ORDER_ENGINE_MODE=sync` / `X-Engine-Mode: sync` | MongoDB intent → Redis `RESERVE` → Redis `COMMIT` → MongoDB confirm | **362 RPS** (1× gateway) | 100% MongoDB-durable before HTTP `201` |
+| **Async Fast-Path** | `ORDER_ENGINE_MODE=fast` / `X-Engine-Mode: fast` / `POST /orders/fast` | Single-RTT Redis Lua `EVALSHA` (idempotency + sale rules + queue pass + decrement + `XADD ff:events:fast-orders`) | **11,541 RPS** (40k unique users) · **15,377 RPS** (600k burst) | Redis AOF immediately (`202 Accepted`); MongoDB `Order.bulkWrite` batches (500/tick, ~100 ms) |
 
 ## Data ownership
 
-| Owner | Durable/operational data |
+| Owner | Durable / operational data |
 |---|---|
-| Auth service | Users, password hashes, roles in `auth_db` |
-| Order service | Order intent, idempotency key, reservation ID, state, retry/lease metadata in `order_db` |
-| Stock service | Live per-product inventory, reservations, expiry schedule, admission counters in Redis |
-
-MongoDB is the durable source for whether an order was accepted and its last known business state. Redis is the serialized inventory transition engine. Redis AOF reduces restart loss, but Redis is not treated as infallible; missing inventory fails closed and requires reconciliation.
+| `auth-service` | Users, bcrypt password hashes, roles in `auth_db` |
+| `order-service` | Order intents, idempotency keys, reservation IDs, saga states, payment statuses, transactional outbox in `order_db`, plus `mongo-persisters` and `payment-processors` Redis Stream consumer groups |
+| `stock-service` | Live per-product inventory hashes, reservations, expiry schedule, admission counters in Redis |
+| `api-gateway` | Direct `EVALSHA` Fast-Path execution, Flash Sale rules (`ff:sale:<productId>`), Virtual Waiting Room (`ff:queue:<productId>`), and 3-state circuit breakers |
 
 ## Inventory state machine
 
 ```mermaid
 stateDiagram-v2
-  [*] --> RESERVED: atomic reserve
+  [*] --> RESERVED: Sync Saga atomic reserve
+  [*] --> COMMITTED: Fast-Path single-RTT EVALSHA
   RESERVED --> COMMITTED: confirm before expiry
   RESERVED --> RELEASED: cancel
-  RESERVED --> EXPIRED: deadline/sweeper
-  COMMITTED --> COMMITTED: idempotent confirm
+  RESERVED --> EXPIRED: deadline / sweeper
+  COMMITTED --> COMMITTED: idempotent confirm / duplicate
   RELEASED --> RELEASED: idempotent release
-  EXPIRED --> EXPIRED: idempotent release/expiry
+  EXPIRED --> EXPIRED: idempotent release / expiry
 ```
 
-All transitions and counter changes execute in one Redis Lua invocation. `COMMITTED`, `RELEASED`, and `EXPIRED` are terminal. At the exact expiry deadline, expiry wins. Concurrent confirm/release calls serialize in Redis; the first valid terminal transition wins.
-
-Per product, the intended invariant is:
+Per product invariant enforced atomically inside Redis Lua:
 
 ```text
 initial = available + reserved + sold
-available >= 0
-reserved >= 0
-sold >= 0
+available >= 0, reserved >= 0, sold >= 0
 ```
 
-## Order state machine
+## Flagship resilience & flash-sale controls
 
-```mermaid
-stateDiagram-v2
-  [*] --> pending: durable intent
-  pending --> reserved: Redis hold observed
-  pending --> rejected: product absent / sold out / conflict
-  pending --> cancel_pending: cancellation requested
-  reserved --> confirmed: Redis commit observed
-  reserved --> rejected: reservation expired
-  reserved --> cancel_pending: cancellation requested
-  cancel_pending --> cancelled: Redis release/no reservation
-  cancel_pending --> confirmed: commit won the race
-```
-
-`pending`, `reserved`, and `cancel_pending` are recoverable states. `confirmed`, `rejected`, and `cancelled` are terminal.
-
-## Reservation saga
-
-```mermaid
-sequenceDiagram
-  participant C as Client
-  participant G as Gateway
-  participant O as Order service
-  participant M as MongoDB
-  participant S as Stock service / Redis
-
-  C->>G: POST /orders + JWT + Idempotency-Key
-  G->>S: admission request
-  S-->>G: admitted / 429
-  G->>O: verified user + request
-  O->>M: insert pending intent (unique user + key)
-  O->>M: acquire fenced processing lease
-  O->>S: reserve(order ID, key, lease deadline)
-  S-->>O: RESERVED / duplicate / sold out
-  O->>M: persist reserved
-  O->>S: confirm(reservation, order, lease deadline)
-  S-->>O: COMMITTED / terminal / retryable error
-  O->>M: persist authoritative outcome
-  O-->>C: 201 confirmed / 202 pending / 409 rejected
-```
-
-A network timeout is treated as unknown, never as definite failure. Recovery retries the same deterministic identifiers. Redis returns the existing reservation state instead of decrementing again.
-
-## Recovery worker
-
-Each order-service replica atomically claims one due order using `findOneAndUpdate`. The lease contains a unique token and deadline. Mongo updates require the same token and an unexpired deadline. Redis reserve/confirm/release scripts also reject an expired deadline. A stale worker therefore cannot apply a new inventory mutation or persist a result after its lease expires. If it completed a Redis operation but lost the response, the next worker observes that idempotent Redis state.
-
-Retries use bounded exponential backoff (250 ms to 30 s). Invalid product, sold-out, and idempotency conflicts become terminal rejections. Infrastructure failures remain visible as recoverable pending/reserved orders.
-
-## Admission control
-
-The gateway asks the stock service for admission before creating an order. A Redis Lua script enforces configurable fixed-window global and per-user limits. It protects downstream services but does not claim strict queue ordering or global first-come-first-served fairness.
+- **Flash Sale Scheduler & Rules (`ff:sale:<productId>`):** Enforces `startsAt`, `endsAt`, `maxPerUser`, and `queueRequired` atomically inside both Sync Saga `RESERVE_SCRIPT` and Fast-Path `FAST_ORDER_LUA`.
+- **Virtual Waiting Room (FIFO Queue):** Sorted set `ff:queue:<productId>` + TTL-bounded checkout passes (`ff:queue:pass:<productId>:<userId>`) via `/api/v1/queue/:productId/{join,status,admit}`.
+- **3-State Circuit Breakers:** Wraps downstream `auth`, `order`, and `stock` calls in `api-gateway` (`closed` → `open` → `half_open`), exposed on `/api/v1/system/health` and Prometheus (`flashflow_circuit_breaker_state`).
+- **Transactional Outbox & Separated Redis Streams:**
+  - `ff:events:orders` — Sync Saga outbox events (`order.confirmed`, `order.rejected`, `order.cancelled`), consumed by `payment-processors` group.
+  - `ff:events:fast-orders` — Fast-Path commits, consumed by `mongo-persisters` group using idempotent `Order.bulkWrite(..., { ordered: false })`.
+  - `ff:events:payments` — Payment capture events (`payment.captured`, `payment.failed`) for live Dashboard telemetry.
+- **Observability:** End-to-end `X-Request-Id` / W3C `traceparent` propagation, head-based sampled batched OTLP span export (`OTEL_SAMPLE_RATE=0.05`, always capturing `5xx`), 5xx-only structured request logs (`LOG_REQUESTS=error`), Prometheus DNS SD auto-scraping all 6 gateway replicas, Grafana overview dashboard, and Jaeger UI.
+- **Control Plane Dashboard (`:8080`):** Admin-gated UI with bundled native `k6` binary for 40,000-user / 300k–600k-request live simulations, Dual-Mode toggle, Circuit Breaker indicators, Live Race Monitor, Sale Rules & Waiting Room controls, Redis Reconciliation, and `ENABLE_DEMO_RESET`-gated `Reset 0`.
 
 ## Deliberate omissions
 
-- No Kafka: current correctness comes from deterministic retries and durable order intents.
-- No payment workflow: `COMMITTED` represents allocated inventory, not captured payment.
-- MongoDB and Redis are single instances in the provided local/baseline manifests; production HA requires an external design review.
-- No cross-database atomic transaction exists. The saga explicitly handles that boundary.
+- **No Kafka:** Redis Streams (`ff:events:orders`, `ff:events:fast-orders`, `ff:events:payments`) + MongoDB Transactional Outbox cover current durability and throughput (`15,377 RPS`) without adding an extra broker cluster.
+- **Single-node local databases:** Compose uses single MongoDB and Redis instances; production HA requires Redis Cluster/Sentinel and MongoDB Replica Sets.
